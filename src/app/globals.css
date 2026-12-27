@@ -1,26 +1,70 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f8faf5;
+  --foreground: #202820;
+  --card: #ffffff;
+  --card-foreground: #202820;
+  --primary: #173f2b;
+  --primary-foreground: #f8faf5;
+  --secondary: #2e7d50;
+  --secondary-foreground: #ffffff;
+  --accent: #b7d96b;
+  --accent-foreground: #173f2b;
+  --muted: #edf3e8;
+  --muted-foreground: #5b675d;
+  --border: #dce5d7;
+  --input: #d1ddd0;
+  --ring: #2e7d50;
+  --destructive: #c0392b;
+  --destructive-foreground: #ffffff;
+  --radius: 0.875rem;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --font-sans: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  background: var(--background);
+  background-color: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+@layer utilities {
+  .bg-agri-grid {
+    background-image:
+      linear-gradient(to right, rgba(23, 63, 43, 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(23, 63, 43, 0.04) 1px, transparent 1px);
+    background-size: 36px 36px;
+  }
+
+  .glass-surface {
+    background: rgba(248, 250, 245, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
 }
