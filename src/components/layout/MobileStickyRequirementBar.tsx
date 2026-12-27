@@ -1,14 +1,18 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { ClipboardList, ArrowRight } from "lucide-react";
 import { useRequirements } from "@/hooks/useRequirements";
 import { Button } from "@/components/ui/button";
 
 export function MobileStickyRequirementBar() {
+  const pathname = usePathname();
   const { totalLineItems, hydrated, openDrawer } = useRequirements();
 
-  if (!hydrated || totalLineItems === 0) return null;
+  // On the enquiry form itself this link would look like the form's submit
+  // button but only reload the same page.
+  if (!hydrated || totalLineItems === 0 || pathname === "/enquiry") return null;
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#dce5d7] bg-white/95 p-3 shadow-[0_-8px_24px_-12px_rgba(23,63,43,0.2)] backdrop-blur-md md:hidden">

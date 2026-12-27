@@ -6,9 +6,9 @@ import { handleApiError } from "@/lib/utils/api-response";
 export async function POST(request: NextRequest) {
   try {
     await authService.requireAdminApi();
-    const formData = await request.formData();
-    const file = formData.get("file");
-    const folderRaw = formData.get("folder");
+    const formData = await request.formData().catch(() => null);
+    const file = formData?.get("file");
+    const folderRaw = formData?.get("folder");
     const folder =
       folderRaw === "categories" || folderRaw === "brand"
         ? folderRaw

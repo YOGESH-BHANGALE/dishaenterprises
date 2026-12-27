@@ -1,11 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { Edit3, FolderTree, Loader2, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import type { CategoryEntity } from "@/models/category.model";
 import { slugify } from "@/lib/utils/slug";
+import {
+  IMAGE_SRC_HELP,
+  isAllowedImageSrc,
+  NETWORK_ERROR_MESSAGE,
+  toSlugDraft,
+  uploadAdminImage,
+} from "@/components/admin/admin-form-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,13 +38,25 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
+// Same order as the server: sort order, then name.
+function byDisplayOrder(a: CategoryEntity, b: CategoryEntity) {
+  return a.sortOrder - b.sortOrder || a.name.localeCompare(b.name);
+}
+
 export function AdminCategoriesClient({
   initialCategories,
 }: {
   initialCategories: CategoryEntity[];
 }) {
+  const router = useRouter();
   const [categories, setCategories] =
     useState<CategoryEntity[]>(initialCategories);
+  // The page stays mounted between visits, so take newer data from the server.
+  const [syncedCategories, setSyncedCategories] = useState(initialCategories);
+  if (syncedCategories !== initialCategories) {
+    setSyncedCategories(initialCategories);
+    setCategories(initialCategories);
+  }
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<CategoryEntity | null>(null);
   const [deleting, setDeleting] = useState<CategoryEntity | null>(null);
@@ -49,8 +69,12 @@ export function AdminCategoriesClient({
   const [isActive, setIsActive] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+  // One form is reused for every category. This number tells a finished upload or
+  // save whether the form it started from is still the one on screen.
+  const formSession = useRef(0);
 
   const openModal = (category: CategoryEntity | null) => {
+    formSession.current += 1;
     setEditing(category);
     if (category) {
       setName(category.name);
@@ -72,31 +96,31 @@ export function AdminCategoriesClient({
 
   const handleUploadImage = async (file: File | undefined) => {
     if (!file) return;
+    const session = formSession.current;
     setUploading(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("folder", "categories");
-      const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !data.url) {
-        toast.error(data.error || "Upload failed");
-        return;
-      }
-      setImageUrl(data.url);
-      toast.success("Category image uploaded");
-    } finally {
-      setUploading(false);
+    const result = await uploadAdminImage(file, "categories");
+    setUploading(false);
+    if (session !== formSession.current) return;
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
     }
+    setImageUrl(result.url);
+    toast.success("Category image uploaded");
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (imageUrl.trim() && !isAllowedImageSrc(imageUrl.trim())) {
+      toast.error(`This image address will not load on the site. ${IMAGE_SRC_HELP}`);
+      return;
+    }
+    const session = formSession.current;
     setSaving(true);
     try {
       const payload = {
         name: name.trim(),
-        slug: slug.trim() || slugify(name),
+        slug: slugify(slug) || slugify(name),
         description: description.trim() || null,
         imageUrl: imageUrl.trim() || null,
         sortOrder: Number(sortOrder) || 0,
@@ -122,54 +146,76 @@ export function AdminCategoriesClient({
         return;
       }
       setCategories((prev) =>
-        isEdit
-          ? prev.map((c) => (c.id === data.item!.id ? data.item! : c))
-          : [...prev, data.item!].sort((a, b) => a.sortOrder - b.sortOrder)
+        (isEdit
+          ? prev.map((c) =>
+              c.id === data.item!.id
+                ? // The reply to an update has no product count.
+                  { ...data.item!, productCount: c.productCount }
+                : c
+            )
+          : [...prev, data.item!]
+        ).sort(byDisplayOrder)
       );
       toast.success(isEdit ? "Category updated" : "Category created");
-      setDialogOpen(false);
+      if (session === formSession.current) setDialogOpen(false);
+      router.refresh();
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleActive = async (category: CategoryEntity, next: boolean) => {
-    const res = await fetch(`/api/admin/categories/${category.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isActive: next }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      item?: CategoryEntity;
-      error?: string;
-    };
-    if (!res.ok || !data.item) {
-      toast.error(data.error || "Update failed");
-      return;
+    try {
+      const res = await fetch(`/api/admin/categories/${category.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: next }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        item?: CategoryEntity;
+        error?: string;
+      };
+      if (!res.ok || !data.item) {
+        toast.error(data.error || "Update failed");
+        return;
+      }
+      setCategories((prev) =>
+        prev.map((c) =>
+          c.id === category.id
+            ? { ...data.item!, productCount: c.productCount }
+            : c
+        )
+      );
+      toast.success("Category status updated");
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
     }
-    setCategories((prev) =>
-      prev.map((c) => (c.id === category.id ? data.item! : c))
-    );
-    toast.success("Category status updated");
   };
 
   const handleDelete = async () => {
     if (!deleting) return;
-    const res = await fetch(`/api/admin/categories/${deleting.id}`, {
-      method: "DELETE",
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      toast.error(
-        data.error ||
-          "Category could not be deleted. Reassign or remove linked products first."
-      );
+    try {
+      const res = await fetch(`/api/admin/categories/${deleting.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        toast.error(
+          data.error ||
+            "Category could not be deleted. Reassign or remove linked products first."
+        );
+        return;
+      }
+      setCategories((prev) => prev.filter((c) => c.id !== deleting.id));
+      toast.success("Category deleted");
+      router.refresh();
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
+    } finally {
       setDeleting(null);
-      return;
     }
-    setCategories((prev) => prev.filter((c) => c.id !== deleting.id));
-    toast.success("Category deleted");
-    setDeleting(null);
   };
 
   return (
@@ -218,6 +264,7 @@ export function AdminCategoriesClient({
                             alt={cat.name}
                             fill
                             sizes="48px"
+                            unoptimized={!isAllowedImageSrc(cat.imageUrl)}
                             className="object-cover"
                           />
                         ) : (
@@ -285,7 +332,11 @@ export function AdminCategoriesClient({
       </div>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent
+          className="sm:max-w-lg"
+          // A click outside, including on an error message, would discard the form.
+          onInteractOutside={(e) => e.preventDefault()}
+        >
           <DialogHeader>
             <DialogTitle>
               {editing ? `Edit Category: ${editing.name}` : "Create Category"}
@@ -303,7 +354,10 @@ export function AdminCategoriesClient({
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
-                  if (!editing) setSlug(slugify(e.target.value));
+                  // Follow the name only until the slug is edited by hand.
+                  if (!editing && slug === slugify(name)) {
+                    setSlug(slugify(e.target.value));
+                  }
                 }}
                 required
               />
@@ -314,7 +368,8 @@ export function AdminCategoriesClient({
                 <Input
                   id="cat-slug"
                   value={slug}
-                  onChange={(e) => setSlug(slugify(e.target.value))}
+                  onChange={(e) => setSlug(toSlugDraft(e.target.value))}
+                  onBlur={() => setSlug(slugify(slug))}
                   required
                 />
               </div>
@@ -341,7 +396,7 @@ export function AdminCategoriesClient({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <Label htmlFor="cat-img">Category Image URL</Label>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[#2E7D50] hover:underline">
+                <label className="relative inline-flex cursor-pointer items-center gap-1.5 rounded text-xs font-semibold text-[#2E7D50] hover:underline focus-within:ring-2 focus-within:ring-[#2E7D50]">
                   {uploading ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
@@ -351,8 +406,14 @@ export function AdminCategoriesClient({
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp,image/avif"
-                    className="hidden"
-                    onChange={(e) => handleUploadImage(e.target.files?.[0])}
+                    className="sr-only"
+                    disabled={uploading}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      // Cleared so that choosing the same file again still fires.
+                      e.target.value = "";
+                      void handleUploadImage(file);
+                    }}
                   />
                 </label>
               </div>
@@ -367,7 +428,11 @@ export function AdminCategoriesClient({
               <span className="text-sm font-bold text-[#173F2B]">
                 Active Category
               </span>
-              <Switch checked={isActive} onCheckedChange={setIsActive} />
+              <Switch
+                checked={isActive}
+                onCheckedChange={setIsActive}
+                aria-label="Active Category"
+              />
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button
@@ -377,7 +442,7 @@ export function AdminCategoriesClient({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={saving}>
+              <Button type="submit" disabled={saving || uploading}>
                 {saving && <Loader2 className="h-4 w-4 animate-spin" />}
                 {editing ? "Save Changes" : "Create Category"}
               </Button>

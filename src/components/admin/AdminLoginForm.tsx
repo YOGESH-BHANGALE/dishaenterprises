@@ -62,13 +62,17 @@ export function AdminLoginForm({
       // Verify server-side admin role authorization before entering dashboard
       const verifyRes = await fetch("/api/admin/settings");
       if (!verifyRes.ok) {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: "local" });
         setError(
-          "Signed in, but this user does not have an active admin profile in admin_profiles."
+          verifyRes.status === 403
+            ? "Signed in, but this user does not have an active admin profile in admin_profiles."
+            : "Your password was accepted, but admin access could not be checked. Please try again in a moment."
         );
         return;
       }
 
+      // This page stays mounted after navigation, so clear the typed password.
+      form.reset();
       toast.success("Signed in to DishaEnterprises Admin");
       router.push(redirectTo);
       router.refresh();

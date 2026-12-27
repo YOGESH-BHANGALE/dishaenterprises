@@ -12,9 +12,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // A proxy appends the address it saw, so only the last entry can be trusted.
+    // Earlier entries come from the client and would let it dodge the rate limit.
     const forwarded = request.headers.get("x-forwarded-for");
     const clientIp =
-      forwarded?.split(",")[0]?.trim() ||
+      forwarded?.split(",").at(-1)?.trim() ||
       request.headers.get("x-real-ip") ||
       "anonymous";
 

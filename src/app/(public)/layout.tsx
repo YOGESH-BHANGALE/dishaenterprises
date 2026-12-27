@@ -39,7 +39,9 @@ async function PublicShell({ children }: { children: React.ReactNode }) {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(orgJsonLd) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(orgJsonLd).replace(/</g, "\\u003c"),
+        }}
       />
       <AnnouncementBar text={settings.announcementText} />
       <Navbar companyName={settings.companyName} logoUrl={settings.logoUrl} />

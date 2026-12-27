@@ -4,6 +4,7 @@ interface RateLimitBucket {
 }
 
 const buckets = new Map<string, RateLimitBucket>();
+const PURGE_THRESHOLD = 1000;
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -24,6 +25,11 @@ export function checkRateLimit(
   const existing = buckets.get(key);
 
   if (!existing || existing.resetAt <= now) {
+    if (buckets.size >= PURGE_THRESHOLD) {
+      for (const [trackedKey, bucket] of buckets) {
+        if (bucket.resetAt <= now) buckets.delete(trackedKey);
+      }
+    }
     buckets.set(key, { count: 1, resetAt: now + windowMs });
     return {
       allowed: true,

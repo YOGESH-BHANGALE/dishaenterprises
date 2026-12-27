@@ -23,6 +23,31 @@ export class StorageValidationError extends Error {
   }
 }
 
+const EXTENSION_BY_MIME_TYPE: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/avif": "avif",
+};
+
+/** Reads the image type from the file's first bytes; the browser's claim can be anything. */
+export function detectImageMimeType(bytes: Uint8Array): string | null {
+  const text = (start: number, end: number) =>
+    String.fromCharCode(...bytes.subarray(start, end));
+
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (text(0, 8) === "\x89PNG\r\n\x1a\n") return "image/png";
+  if (text(0, 4) === "RIFF" && text(8, 12) === "WEBP") return "image/webp";
+  if (text(4, 8) === "ftyp") {
+    // "avif" can be the main brand or one of the compatible brands that follow it.
+    const boxSize = (bytes[2] << 8) | bytes[3];
+    if (/avi[fs]/.test(text(8, Math.min(boxSize, 64)))) return "image/avif";
+  }
+  return null;
+}
+
 function sanitizeFilename(name: string): string {
   const clean = name
     .toLowerCase()
@@ -55,15 +80,21 @@ export class StorageService {
 
     const timestamp = Date.now();
     const randomSuffix = Math.random().toString(36).slice(2, 8);
-    const safeName = sanitizeFilename(file.name);
-    const objectPath = `${folder}/${timestamp}-${randomSuffix}-${safeName}`;
-
     const buffer = Buffer.from(await file.arrayBuffer());
+    const contentType = detectImageMimeType(buffer);
+    if (!contentType) {
+      throw new StorageValidationError(
+        "This file is not a valid JPEG, PNG, WebP, or AVIF image."
+      );
+    }
+
+    const baseName = sanitizeFilename(file.name).replace(/\.[^.]*$/, "") || "image";
+    const objectPath = `${folder}/${timestamp}-${randomSuffix}-${baseName}.${EXTENSION_BY_MIME_TYPE[contentType]}`;
 
     const { error: uploadError } = await db.storage
       .from(PRODUCT_IMAGES_BUCKET)
       .upload(objectPath, buffer, {
-        contentType: file.type,
+        contentType,
         cacheControl: "31536000",
         upsert: false,
       });

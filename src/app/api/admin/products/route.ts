@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { productController } from "@/controllers/product.controller";
-import { handleApiError } from "@/lib/utils/api-response";
+import { handleApiError, readJsonBody } from "@/lib/utils/api-response";
 
 export async function GET(request: NextRequest) {
   try {
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const created = await productController.createProduct(body);
     return NextResponse.json({ item: created }, { status: 201 });
   } catch (error) {

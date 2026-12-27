@@ -1,9 +1,11 @@
 import { isSupabaseAdminConfigured, isSupabasePublicConfigured } from "@/config/env";
+import { DEFAULT_SITE_SETTINGS } from "@/config/site";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { checkRateLimit } from "@/lib/utils/rate-limit";
 import { enquirySubmissionSchema } from "@/lib/validations/enquiry.schema";
 import { inquiryUpdateSchema } from "@/lib/validations/admin.schema";
+import type { InquiryEntity } from "@/models/inquiry.model";
 import {
   inquiryRepository,
   type InquiryListFilter,
@@ -47,12 +49,16 @@ export class EnquiryController {
     }
 
     const adminDb = createAdminSupabaseClient();
-    const siteSettings = await settingsRepository.getSiteSettings(adminDb);
+    const { whatsappNumber } = await settingsRepository.getSiteSettings(adminDb);
 
     return enquiryService.submitEnquiry(
       parsed.data,
       adminDb,
-      siteSettings.whatsappNumber
+      // The placeholder is not the owner's number. Linking to it would send the
+      // customer's name, mobile number and list to a stranger.
+      whatsappNumber === DEFAULT_SITE_SETTINGS.whatsappNumber
+        ? null
+        : whatsappNumber
     );
   }
 
@@ -89,7 +95,9 @@ export class EnquiryController {
       id,
       {
         status: parsed.data.status,
-        admin_notes: parsed.data.adminNotes ?? null,
+        ...(parsed.data.adminNotes !== undefined
+          ? { admin_notes: parsed.data.adminNotes }
+          : {}),
       },
       db
     );
@@ -109,10 +117,18 @@ export class EnquiryController {
       ? createAdminSupabaseClient()
       : await createServerSupabaseClient();
 
-    const { items } = await inquiryRepository.findAllInquiries(
-      { ...filters, page: 1, pageSize: 100 },
-      db
-    );
+    // Keyed by id because an enquiry arriving mid-export shifts the later pages.
+    const enquiriesById = new Map<string, InquiryEntity>();
+    let totalPages = 1;
+    for (let page = 1; page <= totalPages; page += 1) {
+      const result = await inquiryRepository.findAllInquiries(
+        { ...filters, page, pageSize: 50 },
+        db
+      );
+      result.items.forEach((inq) => enquiriesById.set(inq.id, inq));
+      totalPages = result.totalPages;
+    }
+    const items = [...enquiriesById.values()];
 
     const headers = [
       "Reference Number",

@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { connection, NextResponse } from "next/server";
 import {
   getNotificationConfigStatus,
   isSupabaseAdminConfigured,
@@ -6,6 +6,8 @@ import {
 } from "@/config/env";
 
 export async function GET() {
+  // Without this the route is prerendered and keeps reporting the build's settings.
+  await connection();
   const notifications = getNotificationConfigStatus();
   return NextResponse.json({
     status: "ok",

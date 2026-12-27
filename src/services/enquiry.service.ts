@@ -1,7 +1,12 @@
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, Json } from "@/types/database";
+import type { Database, Json, NotificationChannel } from "@/types/database";
 import type { EnquirySubmissionInput } from "@/lib/validations/enquiry.schema";
-import type { InquiryEntity, InquiryItemInsert } from "@/models/inquiry.model";
+import type {
+  InquiryEntity,
+  InquiryInsert,
+  InquiryItemInsert,
+} from "@/models/inquiry.model";
 import {
   inquiryRepository,
   type InquiryRepository,
@@ -21,6 +26,7 @@ import {
   generateInquiryReferenceNumber,
   normalizeIndianPhone,
 } from "@/lib/utils/format";
+import { NotFoundError } from "@/lib/utils/errors";
 
 export class EnquiryValidationError extends Error {
   constructor(message: string) {
@@ -39,10 +45,54 @@ export interface SubmitEnquiryOutcome {
   fallbackWhatsAppUrl: string | null;
 }
 
-const recentIdempotencyCache = new Map<
+const IDEMPOTENCY_WINDOW_MS = 5 * 60 * 1000;
+const NOTIFICATION_TIMEOUT_MS = 10_000;
+const MAX_REFERENCE_ATTEMPTS = 3;
+
+const recentSubmissions = new Map<
   string,
-  { outcome: SubmitEnquiryOutcome; expiresAt: number }
+  {
+    fingerprint: string;
+    outcome: Promise<SubmitEnquiryOutcome>;
+    expiresAt: number;
+  }
 >();
+
+function submissionFingerprint(input: EnquirySubmissionInput): string {
+  const content = {
+    ...input,
+    idempotencyKey: undefined,
+    turnstileToken: undefined,
+  };
+  return createHash("sha256").update(JSON.stringify(content)).digest("hex");
+}
+
+function isReferenceCollision(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /duplicate key/i.test(error.message) &&
+    error.message.includes("reference_number")
+  );
+}
+
+/** A provider that never answers must not hold up the customer or the delivery log. */
+async function withTimeout<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error("No answer from the provider in time; it may still arrive.")
+        ),
+      NOTIFICATION_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function verifyTurnstileTokenIfConfigured(
   token?: string
@@ -89,14 +139,51 @@ export class EnquiryService {
     client: SupabaseClient<Database>,
     ownerWhatsAppFallbackNumber?: string | null
   ): Promise<SubmitEnquiryOutcome> {
-    // 1. Duplicate submission prevention via idempotencyKey
-    if (input.idempotencyKey) {
-      const cached = recentIdempotencyCache.get(input.idempotencyKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return cached.outcome;
-      }
+    // 1. Duplicate submission prevention via idempotencyKey. The content is compared
+    // too: the form keeps its key while the customer browses on, and answering a
+    // different second enquiry with the first one's receipt would lose it.
+    const key = input.idempotencyKey;
+    if (!key) {
+      return this.processSubmission(input, client, ownerWhatsAppFallbackNumber);
     }
 
+    const now = Date.now();
+    for (const [recentKey, entry] of recentSubmissions) {
+      if (entry.expiresAt <= now) recentSubmissions.delete(recentKey);
+    }
+
+    const fingerprint = submissionFingerprint(input);
+    const recent = recentSubmissions.get(key);
+    if (recent?.fingerprint === fingerprint) {
+      return recent.outcome;
+    }
+
+    // Stored before it settles, so a double click waits for the same result.
+    const outcome = this.processSubmission(
+      input,
+      client,
+      ownerWhatsAppFallbackNumber
+    );
+    recentSubmissions.set(key, {
+      fingerprint,
+      outcome,
+      expiresAt: now + IDEMPOTENCY_WINDOW_MS,
+    });
+    try {
+      return await outcome;
+    } catch (error) {
+      if (recentSubmissions.get(key)?.outcome === outcome) {
+        recentSubmissions.delete(key);
+      }
+      throw error;
+    }
+  }
+
+  private async processSubmission(
+    input: EnquirySubmissionInput,
+    client: SupabaseClient<Database>,
+    ownerWhatsAppFallbackNumber?: string | null
+  ): Promise<SubmitEnquiryOutcome> {
     // 2. Verify Turnstile if configured
     const turnstileOk = await verifyTurnstileTokenIfConfigured(
       input.turnstileToken
@@ -127,9 +214,28 @@ export class EnquiryService {
         );
       }
 
-      const matchedVariant = liveProduct.variants.find(
-        (v) => v.id === item.variantId || v.label === item.variantLabel
+      const activeVariants = liveProduct.variants.filter(
+        (v) => v.is_active !== false
       );
+      const matchedVariant =
+        activeVariants.find((v) => v.id === item.variantId) ??
+        activeVariants.find((v) => v.label === item.variantLabel);
+
+      // Only sizes and units the catalogue offers are accepted. This text is stored
+      // and emailed under the business's name, so it must not come from the request.
+      if (
+        !matchedVariant &&
+        (activeVariants.length > 0 || item.variantId !== "default")
+      ) {
+        throw new EnquiryValidationError(
+          `The size you selected for "${liveProduct.name}" is no longer available. Please remove it and select it again.`
+        );
+      }
+      if (!liveProduct.availableUnits.includes(item.unit)) {
+        throw new EnquiryValidationError(
+          `"${liveProduct.name}" is no longer offered in the unit you selected. Please remove it and select it again.`
+        );
+      }
 
       const effectiveMoq =
         matchedVariant?.moq ?? liveProduct.minimumOrderQuantity ?? null;
@@ -141,22 +247,16 @@ export class EnquiryService {
       }
 
       const variantSnapshot = {
-        variantId: matchedVariant?.id ?? item.variantId,
-        label: matchedVariant?.label ?? item.variantLabel,
-        size: matchedVariant?.size ?? item.variantDetails?.size,
+        variantId: matchedVariant?.id ?? "default",
+        label: matchedVariant?.label ?? "Standard",
+        size: matchedVariant?.size,
         sku: matchedVariant?.sku ?? liveProduct.sku ?? undefined,
-        diameter: matchedVariant?.diameter ?? item.variantDetails?.diameter,
-        roll_length:
-          matchedVariant?.roll_length ?? item.variantDetails?.roll_length,
-        thickness: matchedVariant?.thickness ?? item.variantDetails?.thickness,
-        material: matchedVariant?.material ?? item.variantDetails?.material,
-        pressure_rating:
-          matchedVariant?.pressure_rating ??
-          item.variantDetails?.pressure_rating,
-        colour:
-          matchedVariant?.colour ??
-          liveProduct.colour ??
-          item.variantDetails?.colour,
+        diameter: matchedVariant?.diameter,
+        roll_length: matchedVariant?.roll_length,
+        thickness: matchedVariant?.thickness,
+        material: matchedVariant?.material,
+        pressure_rating: matchedVariant?.pressure_rating,
+        colour: matchedVariant?.colour ?? liveProduct.colour ?? undefined,
       };
 
       const specificationsSnapshot = {
@@ -177,7 +277,6 @@ export class EnquiryService {
     }
 
     // 4. Persist inquiry & line items in PostgreSQL BEFORE attempting external notifications
-    const referenceNumber = generateInquiryReferenceNumber();
     const mobileNormalized = normalizeIndianPhone(input.mobileNumber);
     const whatsappNormalized = input.sameAsMobile
       ? mobileNormalized
@@ -185,9 +284,8 @@ export class EnquiryService {
         ? normalizeIndianPhone(input.whatsappNumber)
         : null;
 
-    const savedInquiry = await this.inquiriesRepo.createInquiryWithItems(
+    const savedInquiry = await this.saveWithUniqueReference(
       {
-        reference_number: referenceNumber,
         customer_name: input.customerName.trim(),
         mobile_number: mobileNormalized,
         whatsapp_number: whatsappNormalized,
@@ -215,24 +313,41 @@ export class EnquiryService {
       ? buildOwnerWhatsAppFallbackLink(savedInquiry, effectiveOwnerWa)
       : null;
 
-    const finalInquiry =
-      (await this.inquiriesRepo.findById(savedInquiry.id, client)) ??
-      savedInquiry;
+    // The enquiry is already stored. Failing here would tell the customer it was not
+    // and they would send it again.
+    const reloaded = await this.inquiriesRepo
+      .findById(savedInquiry.id, client)
+      .catch((error: unknown) => {
+        console.error("[enquiry] saved, but could not be reloaded:", error);
+        return null;
+      });
 
-    const outcome: SubmitEnquiryOutcome = {
-      inquiry: finalInquiry,
+    return {
+      inquiry: reloaded ?? savedInquiry,
       notifications,
       fallbackWhatsAppUrl,
     };
+  }
 
-    if (input.idempotencyKey) {
-      recentIdempotencyCache.set(input.idempotencyKey, {
-        outcome,
-        expiresAt: Date.now() + 5 * 60 * 1000,
-      });
+  /** The random part of a reference is 4 characters, so two on one day can clash. */
+  private async saveWithUniqueReference(
+    inquiry: Omit<InquiryInsert, "reference_number">,
+    items: Omit<InquiryItemInsert, "inquiry_id">[],
+    client: SupabaseClient<Database>
+  ): Promise<InquiryEntity> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.inquiriesRepo.createInquiryWithItems(
+          { ...inquiry, reference_number: generateInquiryReferenceNumber() },
+          items,
+          client
+        );
+      } catch (error) {
+        if (attempt >= MAX_REFERENCE_ATTEMPTS || !isReferenceCollision(error)) {
+          throw error;
+        }
+      }
     }
-
-    return outcome;
   }
 
   async dispatchNotifications(
@@ -243,11 +358,27 @@ export class EnquiryService {
     customerEmail: NotificationDeliveryResult;
     ownerWhatsApp: NotificationDeliveryResult;
   }> {
+    // On a retry, a channel that was already delivered is not sent or logged again.
+    const deliveredBefore = (
+      channel: NotificationChannel
+    ): NotificationDeliveryResult | null => {
+      const log = inquiry.notificationLogs.find(
+        (entry) => entry.channel === channel && entry.status === "sent"
+      );
+      return log ? { status: "sent", sentAt: log.sentAt ?? undefined } : null;
+    };
+    const ownerEmailBefore = deliveredBefore("email_owner");
+    const customerEmailBefore = deliveredBefore("email_customer");
+    const ownerWaBefore = deliveredBefore("whatsapp_owner");
+
     const [ownerEmailRes, customerEmailRes, ownerWaRes] =
       await Promise.allSettled([
-        this.emailSvc.sendOwnerEnquiryNotification(inquiry),
-        this.emailSvc.sendCustomerAcknowledgement(inquiry),
-        this.whatsappSvc.sendOwnerEnquiryNotification(inquiry),
+        ownerEmailBefore ??
+          withTimeout(this.emailSvc.sendOwnerEnquiryNotification(inquiry)),
+        customerEmailBefore ??
+          withTimeout(this.emailSvc.sendCustomerAcknowledgement(inquiry)),
+        ownerWaBefore ??
+          withTimeout(this.whatsappSvc.sendOwnerEnquiryNotification(inquiry)),
       ]);
 
     const ownerEmail: NotificationDeliveryResult =
@@ -284,17 +415,21 @@ export class EnquiryService {
           };
 
     await Promise.all([
-      this.inquiriesRepo.insertNotificationLog(
-        {
-          inquiryId: inquiry.id,
-          channel: "email_owner",
-          status: ownerEmail.status,
-          errorMessage: ownerEmail.errorMessage ?? null,
-          sentAt: ownerEmail.sentAt ?? null,
-        },
-        client
-      ),
-      ...(inquiry.email
+      ...(ownerEmailBefore
+        ? []
+        : [
+            this.inquiriesRepo.insertNotificationLog(
+              {
+                inquiryId: inquiry.id,
+                channel: "email_owner",
+                status: ownerEmail.status,
+                errorMessage: ownerEmail.errorMessage ?? null,
+                sentAt: ownerEmail.sentAt ?? null,
+              },
+              client
+            ),
+          ]),
+      ...(inquiry.email && !customerEmailBefore
         ? [
             this.inquiriesRepo.insertNotificationLog(
               {
@@ -308,16 +443,20 @@ export class EnquiryService {
             ),
           ]
         : []),
-      this.inquiriesRepo.insertNotificationLog(
-        {
-          inquiryId: inquiry.id,
-          channel: "whatsapp_owner",
-          status: ownerWhatsApp.status,
-          errorMessage: ownerWhatsApp.errorMessage ?? null,
-          sentAt: ownerWhatsApp.sentAt ?? null,
-        },
-        client
-      ),
+      ...(ownerWaBefore
+        ? []
+        : [
+            this.inquiriesRepo.insertNotificationLog(
+              {
+                inquiryId: inquiry.id,
+                channel: "whatsapp_owner",
+                status: ownerWhatsApp.status,
+                errorMessage: ownerWhatsApp.errorMessage ?? null,
+                sentAt: ownerWhatsApp.sentAt ?? null,
+              },
+              client
+            ),
+          ]),
     ]);
 
     return {
@@ -333,7 +472,7 @@ export class EnquiryService {
   ) {
     const inquiry = await this.inquiriesRepo.findById(inquiryId, client);
     if (!inquiry) {
-      throw new EnquiryValidationError("Enquiry not found.");
+      throw new NotFoundError("Enquiry not found.");
     }
     return this.dispatchNotifications(inquiry, client);
   }

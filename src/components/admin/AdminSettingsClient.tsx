@@ -9,6 +9,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  IMAGE_SRC_HELP,
+  isAllowedImageSrc,
+  NETWORK_ERROR_MESSAGE,
+  uploadAdminImage,
+} from "@/components/admin/admin-form-utils";
 
 export function AdminSettingsClient({
   initialSettings,
@@ -53,25 +59,32 @@ export function AdminSettingsClient({
   const handleUploadLogo = async (file: File | undefined) => {
     if (!file) return;
     setUploadingLogo(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("folder", "brand");
-      const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !data.url) {
-        toast.error(data.error || "Logo upload failed");
-        return;
-      }
-      setLogoUrl(data.url);
-      toast.success("Logo uploaded");
-    } finally {
-      setUploadingLogo(false);
+    const result = await uploadAdminImage(file, "brand");
+    setUploadingLogo(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
     }
+    setLogoUrl(result.url);
+    toast.success("Logo uploaded. Press Save Settings to use it.");
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (logoUrl.trim() && !isAllowedImageSrc(logoUrl.trim())) {
+      toast.error(`The logo address will not load on the site. ${IMAGE_SRC_HELP}`);
+      return;
+    }
+    if (
+      aboutValues.some(
+        (v) => Boolean(v.title.trim()) !== Boolean(v.description.trim())
+      )
+    ) {
+      toast.error(
+        "Each business value card needs both a title and a description. Complete it or remove it."
+      );
+      return;
+    }
     setSaving(true);
     try {
       const res = await fetch("/api/admin/settings", {
@@ -104,6 +117,8 @@ export function AdminSettingsClient({
         return;
       }
       toast.success("Website settings saved");
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
     } finally {
       setSaving(false);
     }
@@ -121,7 +136,7 @@ export function AdminSettingsClient({
             Maps location, and About/Footer content.
           </p>
         </div>
-        <Button type="submit" disabled={saving}>
+        <Button type="submit" disabled={saving || uploadingLogo}>
           {saving ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
@@ -148,7 +163,7 @@ export function AdminSettingsClient({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="set-logo">Logo URL</Label>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[#2E7D50] hover:underline">
+              <label className="relative inline-flex cursor-pointer items-center gap-1.5 rounded text-xs font-semibold text-[#2E7D50] hover:underline focus-within:ring-2 focus-within:ring-[#2E7D50]">
                 {uploadingLogo ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
@@ -158,8 +173,14 @@ export function AdminSettingsClient({
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp,image/avif"
-                  className="hidden"
-                  onChange={(e) => handleUploadLogo(e.target.files?.[0])}
+                  className="sr-only"
+                  disabled={uploadingLogo}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    // Cleared so that choosing the same file again still fires.
+                    e.target.value = "";
+                    void handleUploadLogo(file);
+                  }}
                 />
               </label>
             </div>
@@ -306,6 +327,7 @@ export function AdminSettingsClient({
                 className="flex flex-col gap-2 rounded-xl border border-[#dce5d7] bg-[#F8FAF5] p-3 sm:flex-row"
               >
                 <Input
+                  aria-label={`Value ${idx + 1} title`}
                   placeholder="Title"
                   value={val.title}
                   onChange={(e) =>
@@ -317,6 +339,7 @@ export function AdminSettingsClient({
                   }
                 />
                 <Input
+                  aria-label={`Value ${idx + 1} description`}
                   placeholder="Description"
                   value={val.description}
                   onChange={(e) =>
@@ -346,8 +369,9 @@ export function AdminSettingsClient({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label>Facebook URL</Label>
+              <Label htmlFor="set-facebook">Facebook URL</Label>
               <Input
+                id="set-facebook"
                 value={socialLinks.facebook ?? ""}
                 onChange={(e) =>
                   setSocialLinks((s) => ({ ...s, facebook: e.target.value }))
@@ -355,8 +379,9 @@ export function AdminSettingsClient({
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Instagram URL</Label>
+              <Label htmlFor="set-instagram">Instagram URL</Label>
               <Input
+                id="set-instagram"
                 value={socialLinks.instagram ?? ""}
                 onChange={(e) =>
                   setSocialLinks((s) => ({ ...s, instagram: e.target.value }))
@@ -364,8 +389,9 @@ export function AdminSettingsClient({
               />
             </div>
             <div className="space-y-1.5">
-              <Label>YouTube URL</Label>
+              <Label htmlFor="set-youtube">YouTube URL</Label>
               <Input
+                id="set-youtube"
                 value={socialLinks.youtube ?? ""}
                 onChange={(e) =>
                   setSocialLinks((s) => ({ ...s, youtube: e.target.value }))
@@ -373,8 +399,9 @@ export function AdminSettingsClient({
               />
             </div>
             <div className="space-y-1.5">
-              <Label>LinkedIn URL</Label>
+              <Label htmlFor="set-linkedin">LinkedIn URL</Label>
               <Input
+                id="set-linkedin"
                 value={socialLinks.linkedin ?? ""}
                 onChange={(e) =>
                   setSocialLinks((s) => ({ ...s, linkedin: e.target.value }))

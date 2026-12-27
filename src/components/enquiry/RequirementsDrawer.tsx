@@ -11,8 +11,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { RequirementQuantityInput } from "@/components/enquiry/RequirementQuantityInput";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 
 export function RequirementsDrawer() {
@@ -148,16 +148,9 @@ export function RequirementsDrawer() {
                             >
                               <Minus className="h-3.5 w-3.5" />
                             </button>
-                            <Input
-                              type="number"
-                              min={minQty}
-                              value={item.quantity}
-                              onChange={(e) => {
-                                const parsed = Number(e.target.value);
-                                if (Number.isFinite(parsed) && parsed > 0) {
-                                  updateQuantity(item.key, parsed);
-                                }
-                              }}
+                            <RequirementQuantityInput
+                              item={item}
+                              onCommit={updateQuantity}
                               className="h-8 w-20 text-center text-xs font-semibold px-2"
                             />
                             <button

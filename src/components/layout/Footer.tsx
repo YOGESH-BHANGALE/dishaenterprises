@@ -1,16 +1,28 @@
+import { cacheLife } from "next/cache";
 import Link from "next/link";
 import { Mail, MapPin, Phone, Clock, MessageSquare } from "lucide-react";
 import type { SiteSettingsEntity } from "@/models/admin.model";
 import type { CategoryEntity } from "@/models/category.model";
 import { buildWhatsAppClickToChatUrl } from "@/lib/utils/format";
+import { getPublicSocialLinks } from "@/components/layout/social-links";
 
 interface FooterProps {
   settings: SiteSettingsEntity;
   categories: CategoryEntity[];
 }
 
-export function Footer({ settings, categories }: FooterProps) {
-  const year = 2026;
+async function getCopyrightYear(): Promise<string> {
+  "use cache";
+  cacheLife("days");
+  return new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  }).format(new Date());
+}
+
+export async function Footer({ settings, categories }: FooterProps) {
+  const year = await getCopyrightYear();
+  const socialLinks = getPublicSocialLinks(settings.socialLinks);
   const waHref = settings.whatsappNumber
     ? buildWhatsAppClickToChatUrl(
         settings.whatsappNumber,
@@ -48,6 +60,21 @@ export function Footer({ settings, categories }: FooterProps) {
                 </a>
               )}
             </div>
+            {socialLinks.length > 0 && (
+              <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+                {socialLinks.map((link) => (
+                  <a
+                    key={link.label}
+                    href={link.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#d3e2d4] hover:text-white transition-colors"
+                  >
+                    {link.label}
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>

@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm, useWatch, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
   AlertCircle,
@@ -24,6 +24,7 @@ import {
   type EnquirySubmissionInput,
 } from "@/lib/validations/enquiry.schema";
 import { useRequirements } from "@/hooks/useRequirements";
+import { RequirementQuantityInput } from "@/components/enquiry/RequirementQuantityInput";
 import { SelectForEnquiryModal } from "@/components/products/SelectForEnquiryModal";
 import { EnquiryListSkeleton } from "@/components/skeletons/CatalogueSkeletons";
 import { Badge } from "@/components/ui/badge";
@@ -41,6 +42,12 @@ import {
 } from "@/components/ui/select";
 
 export const LAST_ENQUIRY_RECEIPT_KEY = "disha_last_enquiry_receipt_v1";
+
+function createIdempotencyKey(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `de-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 interface EnquiryFormClientProps {
   catalogProducts: ProductEntity[];
@@ -67,6 +74,8 @@ export function EnquiryFormClient({
   const [quickSelectedId, setQuickSelectedId] = useState<string>("");
   const [serverError, setServerError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const inFlightRef = useRef(false);
+  const lastAttemptRef = useRef<{ payload: string; key: string } | null>(null);
 
   const form = useForm<EnquirySubmissionInput>({
     resolver: zodResolver(enquirySubmissionSchema) as never,
@@ -84,19 +93,8 @@ export function EnquiryFormClient({
       message: "",
       items: [],
       website: "",
-      idempotencyKey: "",
     },
   });
-
-  useEffect(() => {
-    if (!form.getValues("idempotencyKey")) {
-      const key =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `de-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      form.setValue("idempotencyKey", key);
-    }
-  }, [form]);
 
   const sameAsMobile = useWatch({ control: form.control, name: "sameAsMobile" });
   const selectedState = useWatch({ control: form.control, name: "state" });
@@ -130,16 +128,53 @@ export function EnquiryFormClient({
     }
   };
 
+  const getItemError = (index: number): string | undefined => {
+    const itemErrors = form.formState.errors.items?.[index];
+    if (!itemErrors) return undefined;
+    return (
+      itemErrors.quantity?.message ??
+      itemErrors.itemNote?.message ??
+      "This item could not be read. Please remove it and add it again."
+    );
+  };
+
+  const onInvalid = (errors: FieldErrors<EnquirySubmissionInput>) => {
+    if (errors.items) {
+      toast.error(
+        errors.items.message ??
+          "Please correct the marked product in Selected Requirements."
+      );
+    } else if (errors.website && Object.keys(errors).length === 1) {
+      // Autofill can fill the hidden anti-spam field, which the customer
+      // cannot see or clear.
+      form.setValue("website", "");
+      toast.error("Please press Submit Enquiry once more to confirm.");
+    } else {
+      toast.error("Please correct the marked fields and submit again.");
+    }
+  };
+
   const onSubmit = async (values: EnquirySubmissionInput) => {
-    if (isSubmitting) return;
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setServerError(null);
     setIsSubmitting(true);
+
+    // The server answers a repeated key with the first saved enquiry, so a key
+    // may only be reused to retry exactly the same enquiry.
+    const payload = JSON.stringify(values);
+    if (lastAttemptRef.current?.payload !== payload) {
+      lastAttemptRef.current = { payload, key: createIdempotencyKey() };
+    }
 
     try {
       const response = await fetch("/api/enquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({
+          ...values,
+          idempotencyKey: lastAttemptRef.current.key,
+        }),
       });
 
       const data = (await response.json().catch(() => ({}))) as {
@@ -182,6 +217,10 @@ export function EnquiryFormClient({
         // Ignore storage restrictions
       }
 
+      // This page stays mounted after navigation, so the next enquiry must not
+      // start with this one's key, message or validation state.
+      lastAttemptRef.current = null;
+      form.reset();
       clearRequirements();
       toast.success(`Enquiry submitted! Reference: ${data.referenceNumber}`);
       router.push(
@@ -193,6 +232,7 @@ export function EnquiryFormClient({
       setServerError(msg);
       toast.error(msg);
     } finally {
+      inFlightRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -235,8 +275,9 @@ export function EnquiryFormClient({
               </div>
             ) : (
               <div className="space-y-3.5">
-                {items.map((item) => {
+                {items.map((item, index) => {
                   const minQty = item.moq && item.moq > 0 ? item.moq : 1;
+                  const itemError = getItemError(index);
                   return (
                     <div
                       key={item.key}
@@ -310,19 +351,11 @@ export function EnquiryFormClient({
                           >
                             <Minus className="h-3.5 w-3.5" />
                           </button>
-                          <Input
+                          <RequirementQuantityInput
                             id={`item-qty-${item.key}`}
                             name={`item-qty-${item.key}`}
-                            aria-label={`Quantity for ${item.productName}`}
-                            type="number"
-                            min={minQty}
-                            value={item.quantity}
-                            onChange={(e) => {
-                              const parsed = Number(e.target.value);
-                              if (Number.isFinite(parsed) && parsed > 0) {
-                                updateQuantity(item.key, parsed);
-                              }
-                            }}
+                            item={item}
+                            onCommit={updateQuantity}
                             className="h-8 w-20 text-center text-xs font-bold"
                           />
                           <button
@@ -343,6 +376,7 @@ export function EnquiryFormClient({
                         name={`item-note-${item.key}`}
                         aria-label={`Optional requirement note for ${item.productName}`}
                         type="text"
+                        maxLength={400}
                         placeholder="Optional requirement note for this item..."
                         value={item.itemNote ?? ""}
                         onChange={(e) =>
@@ -350,6 +384,11 @@ export function EnquiryFormClient({
                         }
                         className="h-9 bg-white text-xs"
                       />
+                      {itemError && (
+                        <p className="text-xs font-semibold text-red-600" role="alert">
+                          {itemError}
+                        </p>
+                      )}
                     </div>
                   );
                 })}
@@ -404,7 +443,12 @@ export function EnquiryFormClient({
             </p>
           </CardHeader>
           <CardContent className="p-6">
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+            <form
+              onSubmit={(event) =>
+                form.handleSubmit(onSubmit, onInvalid)(event)
+              }
+              className="space-y-5"
+            >
               {/* Honeypot anti-spam trap */}
               <div className="sr-only" aria-hidden="true">
                 <label htmlFor="website-field">Leave blank</label>
@@ -513,6 +557,11 @@ export function EnquiryFormClient({
                     placeholder="Village or town name"
                     {...form.register("village")}
                   />
+                  {form.formState.errors.village && (
+                    <p className="text-xs font-medium text-red-600">
+                      {form.formState.errors.village.message}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -524,6 +573,11 @@ export function EnquiryFormClient({
                     placeholder="District"
                     {...form.register("district")}
                   />
+                  {form.formState.errors.district && (
+                    <p className="text-xs font-medium text-red-600">
+                      {form.formState.errors.district.message}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -575,6 +629,11 @@ export function EnquiryFormClient({
                   placeholder="Shop / Farm / Transport landmark for delivery coordination"
                   {...form.register("deliveryAddress")}
                 />
+                {form.formState.errors.deliveryAddress && (
+                  <p className="text-xs font-medium text-red-600">
+                    {form.formState.errors.deliveryAddress.message}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -587,6 +646,11 @@ export function EnquiryFormClient({
                   placeholder="Share preferred transport, timeline, custom Black Ghadi Pipe roll specs, or dealer queries..."
                   {...form.register("message")}
                 />
+                {form.formState.errors.message && (
+                  <p className="text-xs font-medium text-red-600">
+                    {form.formState.errors.message.message}
+                  </p>
+                )}
               </div>
 
               {turnstileSiteKey && (

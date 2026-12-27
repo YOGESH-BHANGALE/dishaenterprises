@@ -136,6 +136,7 @@ export function ProductDetailRequirementBox({
                 <button
                   key={variant.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => handleSelectVariant(variant)}
                   className={`flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-all cursor-pointer ${
                     active
@@ -216,6 +217,7 @@ export function ProductDetailRequirementBox({
         <Textarea
           id="detail-note"
           rows={2}
+          maxLength={400}
           placeholder="Specify custom roll length, thickness, or delivery packaging instructions..."
           value={itemNote}
           onChange={(e) => setItemNote(e.target.value)}

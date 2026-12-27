@@ -9,6 +9,7 @@ import { productController } from "@/controllers/product.controller";
 import type { ProductSortOption } from "@/repositories/product.repository";
 import { getSiteUrl } from "@/config/env";
 import { CatalogueFilterBar } from "@/components/products/CatalogueFilterBar";
+import { CataloguePagination } from "@/components/products/CataloguePagination";
 import { ProductGridWithModal } from "@/components/products/ProductGridWithModal";
 import { ProductImageGallery } from "@/components/products/ProductImageGallery";
 import { ProductDetailRequirementBox } from "@/components/products/ProductDetailRequirementBox";
@@ -120,6 +121,17 @@ async function CategoryOrProductContent({
       pageSize: 12,
     });
 
+    const buildPageHref = (targetPage: number) => {
+      const qs = new URLSearchParams();
+      if (search) qs.set("search", search);
+      if (sort !== "featured") qs.set("sort", sort);
+      if (targetPage > 1) qs.set("page", String(targetPage));
+      const str = qs.toString();
+      return str
+        ? `/products/${category.slug}?${str}`
+        : `/products/${category.slug}`;
+    };
+
     const isGhadi = category.slug === "black-ghadi-pipe";
 
     return (
@@ -182,7 +194,15 @@ async function CategoryOrProductContent({
             initialSort={sort}
           />
 
-          {productsRes.data.items.length === 0 ? (
+          {productsRes.error ? (
+            <CatalogueStateCard
+              mode="error"
+              title={`Unable to Load ${category.name}`}
+              description={productsRes.error}
+              actionHref={`/products/${category.slug}`}
+              actionLabel="Reset Filters"
+            />
+          ) : productsRes.data.items.length === 0 ? (
             <CatalogueStateCard
               mode="empty"
               title={`No Active Products in ${category.name}`}
@@ -195,7 +215,14 @@ async function CategoryOrProductContent({
               actionLabel={search ? "Clear Search" : "Browse Other Categories"}
             />
           ) : (
-            <ProductGridWithModal products={productsRes.data.items} />
+            <>
+              <ProductGridWithModal products={productsRes.data.items} />
+              <CataloguePagination
+                page={page}
+                totalPages={productsRes.data.totalPages}
+                buildHref={buildPageHref}
+              />
+            </>
           )}
         </div>
       </div>
@@ -231,7 +258,9 @@ async function CategoryOrProductContent({
     <div className="bg-[#F8FAF5] py-10 md:py-14">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(productJsonLd) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(productJsonLd).replace(/</g, "\\u003c"),
+        }}
       />
 
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-14">

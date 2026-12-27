@@ -5,6 +5,7 @@ import { connection } from "next/server";
 import { isSupabasePublicConfigured } from "@/config/env";
 import { authService } from "@/services/auth.service";
 import { AdminLoginForm } from "@/components/admin/AdminLoginForm";
+import { resolveAdminRedirect } from "@/components/admin/admin-form-utils";
 
 export const metadata: Metadata = {
   title: "Admin Login",
@@ -14,7 +15,7 @@ export const metadata: Metadata = {
 async function LoginContent({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string | string[] }>;
 }) {
   await connection();
   const configured = isSupabasePublicConfigured();
@@ -25,11 +26,7 @@ async function LoginContent({
     }
   }
 
-  const params = await searchParams;
-  const safeNext =
-    params.next && params.next.startsWith("/admin")
-      ? params.next
-      : "/admin/dashboard";
+  const safeNext = resolveAdminRedirect((await searchParams).next);
 
   return (
     <AdminLoginForm supabaseConfigured={configured} redirectTo={safeNext} />
@@ -39,7 +36,7 @@ async function LoginContent({
 export default function AdminLoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string | string[] }>;
 }) {
   return (
     <Suspense

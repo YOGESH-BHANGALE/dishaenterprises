@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ProductRepository } from "@/repositories/product.repository";
+import { NotFoundError } from "@/lib/utils/errors";
+import { createRecordingClient, PAST_LAST_ROW } from "../helpers/recordingClient";
 import { createMockSupabaseClient } from "../helpers/supabaseMock";
 
 describe("ProductRepository", () => {
@@ -109,5 +111,61 @@ describe("ProductRepository", () => {
     );
     expect(result.items).toEqual([]);
     expect(result.total).toBe(0);
+  });
+
+  it("does not offer products of a deactivated category to the enquiry service", async () => {
+    const row = { name: "Tee", images: [], specifications: [], variants: [], available_units: [] };
+    const { client, requests } = createRecordingClient(() => ({
+      body: [
+        { ...row, id: "shown", categories: { id: "c1", name: "A", slug: "a", is_active: true } },
+        { ...row, id: "hidden", categories: { id: "c2", name: "B", slug: "b", is_active: false } },
+        { ...row, id: "uncategorised", categories: null },
+      ],
+    }));
+    const products = await repo.findByIds(["shown", "hidden", "uncategorised"], client);
+    expect(products.map((p) => p.id)).toEqual(["shown", "uncategorised"]);
+    expect(requests[0].params.get("select")).toContain("is_active");
+  });
+
+  it("quotes search text in the public and admin lists", async () => {
+    const { client, requests } = createRecordingClient(() => ({ count: 0 }));
+    await repo.findPublicProducts({ search: "16 mm, (black)" }, client);
+    await repo.findAllProducts({ search: "16 mm, (black)" }, client);
+    expect(requests).toHaveLength(2);
+    for (const { params } of requests) {
+      expect(params.get("or")).toContain('name.ilike."%16 mm, (black)%",');
+    }
+  });
+
+  it.each(["featured", "newest", "name-asc", "name-desc"] as const)(
+    "ends the %s order with a unique key so pages do not overlap",
+    async (sort) => {
+      const { client, requests } = createRecordingClient(() => ({ count: 0 }));
+      await repo.findPublicProducts({ sort }, client);
+      expect(requests[0].params.get("order")).toMatch(/,id\.asc$/);
+    }
+  );
+
+  it("returns an empty page with the real totals when the page is past the end", async () => {
+    const { client } = createRecordingClient(({ params }) =>
+      params.get("offset") === "0" ? { count: 13 } : PAST_LAST_ROW
+    );
+    await expect(
+      repo.findPublicProducts({ page: 99, pageSize: 12 }, client)
+    ).resolves.toEqual({ items: [], total: 13, page: 99, pageSize: 12, totalPages: 2 });
+  });
+
+  it("updates only the fields it is given and reports an unknown id", async () => {
+    let written: unknown;
+    const client = createMockSupabaseClient({
+      products: ({ payload }) => {
+        written = payload;
+        return { data: null, error: { message: "0 rows", code: "PGRST116" } };
+      },
+    });
+    await expect(
+      repo.update("nope", { is_active: false }, client)
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(written).toEqual({ is_active: false });
   });
 });

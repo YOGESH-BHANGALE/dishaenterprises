@@ -15,6 +15,16 @@ import {
   type NotificationLogRow,
 } from "@/models/inquiry.model";
 import type { DashboardStats } from "@/models/admin.model";
+import {
+  isMissingRowError,
+  NotFoundError,
+  RequestValidationError,
+} from "@/lib/utils/errors";
+import {
+  buildSearchFilter,
+  RANGE_NOT_SATISFIABLE,
+  toPositiveInt,
+} from "@/lib/utils/postgrest";
 
 export interface InquiryListFilter {
   search?: string;
@@ -31,6 +41,15 @@ export interface PaginatedInquiriesResult {
   page: number;
   pageSize: number;
   totalPages: number;
+}
+
+/** The admin area shows India time, so a filter day is an India day, not a UTC day. */
+function indiaDayBoundary(day: string, time: string): string {
+  const instant = new Date(`${day}T${time}+05:30`);
+  if (Number.isNaN(instant.getTime())) {
+    throw new RequestValidationError("Enter dates in the format YYYY-MM-DD.");
+  }
+  return instant.toISOString();
 }
 
 export class InquiryRepository {
@@ -61,62 +80,95 @@ export class InquiryRepository {
 
     if (itemsError) {
       // Compensating cleanup to avoid orphaned inquiry without line items
-      await client.from("inquiries").delete().eq("id", inquiryRow.id);
+      const { error: cleanupError } = await client
+        .from("inquiries")
+        .delete()
+        .eq("id", inquiryRow.id);
+      if (cleanupError) {
+        console.error(
+          `[inquiries] ${inquiryRow.reference_number} was saved without its items and could not be removed:`,
+          cleanupError.message
+        );
+      }
       throw new Error(`Failed to persist inquiry items: ${itemsError.message}`);
     }
 
     return mapInquiryRowToEntity(inquiryRow, insertedItems ?? [], []);
   }
 
+  /** Without this an enquiry whose items failed to load looks like one with no products. */
+  private assertRelatedRowsLoaded(
+    itemsError: { message: string } | null,
+    logsError: { message: string } | null
+  ): void {
+    const error = itemsError ?? logsError;
+    if (error) {
+      throw new Error(`Failed to fetch inquiry details: ${error.message}`);
+    }
+  }
+
   async findAllInquiries(
     filters: InquiryListFilter = {},
     client: SupabaseClient<Database>
   ): Promise<PaginatedInquiriesResult> {
-    const page = Math.max(1, filters.page ?? 1);
-    const pageSize = Math.min(100, Math.max(1, filters.pageSize ?? 25));
+    const page = toPositiveInt(filters.page, 1, 1_000_000);
+    const pageSize = toPositiveInt(filters.pageSize, 25, 100);
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
 
     let query = client
       .from("inquiries")
       .select("*", { count: "exact" })
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true });
 
     if (filters.status && filters.status !== "all") {
       query = query.eq("status", filters.status);
     }
 
     if (filters.dateFrom) {
-      query = query.gte("created_at", `${filters.dateFrom}T00:00:00.000Z`);
+      query = query.gte(
+        "created_at",
+        indiaDayBoundary(filters.dateFrom, "00:00:00.000")
+      );
     }
 
     if (filters.dateTo) {
-      query = query.lte("created_at", `${filters.dateTo}T23:59:59.999Z`);
+      query = query.lte(
+        "created_at",
+        indiaDayBoundary(filters.dateTo, "23:59:59.999")
+      );
     }
 
-    if (filters.search?.trim()) {
-      const term = filters.search.trim().replace(/[%_]/g, "");
-      if (term) {
-        query = query.or(
-          `customer_name.ilike.%${term}%,mobile_number.ilike.%${term}%,reference_number.ilike.%${term}%`
-        );
-      }
+    const term = filters.search?.trim();
+    if (term) {
+      query = query.or(
+        buildSearchFilter(
+          ["customer_name", "mobile_number", "reference_number"],
+          term
+        )
+      );
     }
 
     const { data: rows, error, count } = await query.range(from, to);
 
     if (error) {
+      if (error.code === RANGE_NOT_SATISFIABLE && page > 1) {
+        const firstPage = await this.findAllInquiries({ ...filters, page: 1 }, client);
+        return { ...firstPage, items: [], page };
+      }
       throw new Error(`Failed to fetch inquiries: ${error.message}`);
     }
 
     const inquiryRows = rows ?? [];
     if (inquiryRows.length === 0) {
+      const matching = count ?? 0;
       return {
         items: [],
-        total: count ?? 0,
+        total: matching,
         page,
         pageSize,
-        totalPages: 0,
+        totalPages: Math.ceil(matching / pageSize),
       };
     }
 
@@ -135,6 +187,7 @@ export class InquiryRepository {
         .in("inquiry_id", inquiryIds)
         .order("created_at", { ascending: false }),
     ]);
+    this.assertRelatedRowsLoaded(itemsRes.error, logsRes.error);
 
     const itemsByInquiry = new Map<string, InquiryItemRow[]>();
     for (const item of itemsRes.data ?? []) {
@@ -178,6 +231,7 @@ export class InquiryRepository {
       .eq("id", id)
       .maybeSingle();
 
+    if (isMissingRowError(error)) return null;
     if (error) {
       throw new Error(`Failed to fetch inquiry: ${error.message}`);
     }
@@ -195,6 +249,7 @@ export class InquiryRepository {
         .eq("inquiry_id", id)
         .order("created_at", { ascending: false }),
     ]);
+    this.assertRelatedRowsLoaded(itemsRes.error, logsRes.error);
 
     return mapInquiryRowToEntity(row, itemsRes.data ?? [], logsRes.data ?? []);
   }
@@ -218,6 +273,7 @@ export class InquiryRepository {
       client.from("inquiry_items").select("*").eq("inquiry_id", row.id),
       client.from("notification_logs").select("*").eq("inquiry_id", row.id),
     ]);
+    this.assertRelatedRowsLoaded(itemsRes.error, logsRes.error);
 
     return mapInquiryRowToEntity(row, itemsRes.data ?? [], logsRes.data ?? []);
   }
@@ -234,6 +290,9 @@ export class InquiryRepository {
       .select("*")
       .single();
 
+    if (isMissingRowError(error)) {
+      throw new NotFoundError("Enquiry not found.");
+    }
     if (error || !data) {
       throw new Error(error?.message || "Failed to update inquiry.");
     }
@@ -273,27 +332,54 @@ export class InquiryRepository {
     stats: DashboardStats;
     recentEnquiries: InquiryEntity[];
   }> {
-    const [productsRes, categoriesRes, inquiriesRes, recentRes] =
-      await Promise.all([
-        client.from("products").select("id, is_active"),
-        client.from("categories").select("id", { count: "exact", head: true }),
-        client.from("inquiries").select("id, status"),
-        this.findAllInquiries({ page: 1, pageSize: 6 }, client),
-      ]);
+    // Counted by the database: fetching rows to count them stops at Supabase's
+    // default limit of 1000 rows per request.
+    const exact = { count: "exact", head: true } as const;
+    const countRows = async (
+      request: PromiseLike<{
+        count: number | null;
+        error: { message: string } | null;
+      }>
+    ): Promise<number> => {
+      const { count, error } = await request;
+      if (error) {
+        throw new Error(`Failed to load dashboard counts: ${error.message}`);
+      }
+      return count ?? 0;
+    };
+    const countEnquiries = (status: InquiryStatus) =>
+      countRows(
+        client.from("inquiries").select("id", exact).eq("status", status)
+      );
 
-    const products = productsRes.data ?? [];
-    const inquiries = inquiriesRes.data ?? [];
+    const [
+      totalProducts,
+      activeProducts,
+      totalCategories,
+      newEnquiries,
+      contactedEnquiries,
+      quotationSentEnquiries,
+      closedEnquiries,
+      recentRes,
+    ] = await Promise.all([
+      countRows(client.from("products").select("id", exact)),
+      countRows(client.from("products").select("id", exact).eq("is_active", true)),
+      countRows(client.from("categories").select("id", exact)),
+      countEnquiries("New"),
+      countEnquiries("Contacted"),
+      countEnquiries("Quotation Sent"),
+      countEnquiries("Closed"),
+      this.findAllInquiries({ page: 1, pageSize: 6 }, client),
+    ]);
 
     const stats: DashboardStats = {
-      totalProducts: products.length,
-      activeProducts: products.filter((p) => p.is_active).length,
-      totalCategories: categoriesRes.count ?? 0,
-      newEnquiries: inquiries.filter((i) => i.status === "New").length,
-      contactedEnquiries: inquiries.filter((i) => i.status === "Contacted").length,
-      quotationSentEnquiries: inquiries.filter(
-        (i) => i.status === "Quotation Sent"
-      ).length,
-      closedEnquiries: inquiries.filter((i) => i.status === "Closed").length,
+      totalProducts,
+      activeProducts,
+      totalCategories,
+      newEnquiries,
+      contactedEnquiries,
+      quotationSentEnquiries,
+      closedEnquiries,
     };
 
     return {

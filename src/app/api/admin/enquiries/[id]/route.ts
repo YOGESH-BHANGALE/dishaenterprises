@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { enquiryController } from "@/controllers/enquiry.controller";
-import { handleApiError } from "@/lib/utils/api-response";
+import { handleApiError, readJsonBody } from "@/lib/utils/api-response";
 
 export async function GET(
   _request: NextRequest,
@@ -24,7 +24,7 @@ export async function PATCH(
 ) {
   try {
     const { id } = await context.params;
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const updated = await enquiryController.updateEnquiry(id, body);
     return NextResponse.json({ item: updated });
   } catch (error) {

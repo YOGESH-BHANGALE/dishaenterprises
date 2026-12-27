@@ -8,6 +8,7 @@ import {
 } from "@/models/category.model";
 import { createPublicSupabaseClient } from "@/lib/supabase/public";
 import { isSupabasePublicConfigured } from "@/config/env";
+import { isMissingRowError, NotFoundError } from "@/lib/utils/errors";
 
 export class ConfigurationError extends Error {
   readonly code = "SUPABASE_NOT_CONFIGURED";
@@ -55,7 +56,11 @@ export class CategoryRepository {
     }
 
     return (categoriesRes.data ?? []).map((row) =>
-      mapCategoryRowToEntity(row, counts.get(row.id) ?? 0)
+      mapCategoryRowToEntity(
+        row,
+        // Leave the count unset when it could not be read, rather than showing 0
+        productsRes.error ? undefined : (counts.get(row.id) ?? 0)
+      )
     );
   }
 
@@ -87,7 +92,11 @@ export class CategoryRepository {
     }
 
     return (categoriesRes.data ?? []).map((row) =>
-      mapCategoryRowToEntity(row, counts.get(row.id) ?? 0)
+      mapCategoryRowToEntity(
+        row,
+        // Leave the count unset when it could not be read, rather than showing 0
+        productsRes.error ? undefined : (counts.get(row.id) ?? 0)
+      )
     );
   }
 
@@ -155,6 +164,9 @@ export class CategoryRepository {
       .select("*")
       .single();
 
+    if (isMissingRowError(error)) {
+      throw new NotFoundError("Category not found.");
+    }
     if (error || !data) {
       throw new Error(error?.message || "Failed to update category.");
     }
@@ -163,6 +175,9 @@ export class CategoryRepository {
 
   async delete(id: string, client: SupabaseClient<Database>): Promise<void> {
     const { error } = await client.from("categories").delete().eq("id", id);
+    if (isMissingRowError(error)) {
+      throw new NotFoundError("Category not found.");
+    }
     if (error) {
       throw new Error(error.message || "Failed to delete category.");
     }

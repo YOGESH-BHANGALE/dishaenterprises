@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
   ClipboardList,
@@ -19,6 +19,7 @@ import type { AdminUser } from "@/models/admin.model";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils/cn";
+import { NETWORK_ERROR_MESSAGE } from "@/components/admin/admin-form-utils";
 
 const ADMIN_NAV = [
   { href: "/admin/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -36,26 +37,38 @@ export function AdminSidebarShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
-      await fetch("/api/admin/auth/logout", { method: "POST" });
-      toast.success("Signed out");
-      router.push("/admin/login");
-      router.refresh();
-    } finally {
+      const res = await fetch("/api/admin/auth/logout", { method: "POST" });
+      // 401 means the session had already ended.
+      if (!res.ok && res.status !== 401) {
+        toast.error("Could not sign out. Please try again.");
+        setLoggingOut(false);
+        return;
+      }
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
       setLoggingOut(false);
+      return;
     }
+    // A full page load, because client navigation keeps recent admin pages and
+    // their customer data in the document.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.assign("/admin/login");
   };
 
   const navContent = (
     <div className="flex h-full flex-col justify-between bg-[#173F2B] p-4 text-[#dce8dc]">
       <div className="space-y-6">
-        <Link href="/admin/dashboard" className="flex items-center gap-2.5 px-2 py-1">
+        <Link
+          href="/admin/dashboard"
+          onClick={() => setMobileOpen(false)}
+          className="flex items-center gap-2.5 px-2 py-1"
+        >
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#B7D96B] text-[#173F2B]">
             <Droplet className="h-5 w-5" />
           </div>

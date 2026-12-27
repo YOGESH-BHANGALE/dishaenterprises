@@ -49,7 +49,7 @@ Configure `.env.local` using the variables documented in `.env.example`:
 | `WHATSAPP_API_VERSION` | **Server-Only** | Meta Graph API version (default: `v22.0`) |
 | `NEXT_PUBLIC_SITE_URL` | Public | Canonical URL of the deployment (e.g., `https://dishaenterprises.com`) |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Public (Optional) | Cloudflare Turnstile widget site key |
-| `TURNSTILE_SECRET_KEY` | **Server-Only** (Optional) | Cloudflare Turnstile secret key |
+| `TURNSTILE_SECRET_KEY` | **Server-Only** (Optional) | Cloudflare Turnstile secret key. **Leave both Turnstile keys empty for now:** the enquiry form has no Turnstile widget yet, so setting them makes the server reject every enquiry |
 | `NEXT_PUBLIC_GOOGLE_MAPS_EMBED_URL` | Public (Optional) | Google Maps Embed URL (can also be set in Admin → Website Settings) |
 
 ---
@@ -60,6 +60,7 @@ Configure `.env.local` using the variables documented in `.env.example`:
 2. Open the **SQL Editor** in your Supabase Dashboard and execute the migration scripts in order:
    - `supabase/migrations/0001_initial_schema.sql` — creates `categories`, `products`, `inquiries`, `inquiry_items`, `notification_logs`, `admin_profiles`, and `site_settings` with foreign keys, indexes, and `updated_at` triggers.
    - `supabase/migrations/0002_rls_and_storage.sql` — enables Row Level Security across all tables, defines `public.is_admin()`, locks down enquiries/admin settings, and provisions the `product-images` Storage bucket (`5 MB` max, JPEG/PNG/WebP/AVIF) with admin-only write policies.
+   - `supabase/migrations/0003_restrict_image_listing.sql` — stops the public key from listing every file in `product-images`. Public image URLs keep working.
 3. Run `supabase/seed.sql` in the SQL Editor to populate:
    - Default `site_settings` (update real business info in `/admin/settings`).
    - All **7 initial categories**:

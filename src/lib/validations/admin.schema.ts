@@ -1,5 +1,18 @@
 import { z } from "zod";
 
+function isGoogleMapsUrl(value: string): boolean {
+  try {
+    const { protocol, hostname, pathname } = new URL(value);
+    return (
+      protocol === "https:" &&
+      (hostname === "maps.google.com" ||
+        (hostname === "www.google.com" && pathname.startsWith("/maps")))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const adminLoginSchema = z.object({
   email: z.string().trim().email("Enter a valid admin email address"),
   password: z.string().min(6, "Password must be at least 6 characters"),
@@ -35,10 +48,7 @@ export const siteSettingsPayloadSchema = z.object({
     .string()
     .trim()
     .refine(
-      (val) =>
-        !val ||
-        val.startsWith("https://www.google.com/maps") ||
-        val.startsWith("https://maps.google.com"),
+      (val) => !val || isGoogleMapsUrl(val),
       "Google Maps embed URL must start with https://www.google.com/maps or https://maps.google.com"
     )
     .nullable()

@@ -2,11 +2,16 @@
 
 import { useMemo, useState } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { Edit3, Package, Plus, Search, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { CategoryEntity } from "@/models/category.model";
 import type { ProductEntity } from "@/models/product.model";
 import { ProductFormDialog } from "@/components/admin/ProductFormDialog";
+import {
+  isAllowedImageSrc,
+  NETWORK_ERROR_MESSAGE,
+} from "@/components/admin/admin-form-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,7 +41,15 @@ export function AdminProductsClient({
   initialProducts: ProductEntity[];
   categories: CategoryEntity[];
 }) {
+  const router = useRouter();
   const [products, setProducts] = useState<ProductEntity[]>(initialProducts);
+  // The page stays mounted between visits. Without this, Edit would open an old
+  // copy of a product and Save would write that copy over newer data.
+  const [syncedProducts, setSyncedProducts] = useState(initialProducts);
+  if (syncedProducts !== initialProducts) {
+    setSyncedProducts(initialProducts);
+    setProducts(initialProducts);
+  }
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
@@ -69,39 +82,48 @@ export function AdminProductsClient({
     field: "isActive" | "isFeatured",
     nextValue: boolean
   ) => {
-    const res = await fetch(`/api/admin/products/${product.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ [field]: nextValue }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      item?: ProductEntity;
-      error?: string;
-    };
-    if (!res.ok || !data.item) {
-      toast.error(data.error || "Update failed");
-      return;
+    try {
+      const res = await fetch(`/api/admin/products/${product.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [field]: nextValue }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        item?: ProductEntity;
+        error?: string;
+      };
+      if (!res.ok || !data.item) {
+        toast.error(data.error || "Update failed");
+        return;
+      }
+      setProducts((prev) =>
+        prev.map((p) => (p.id === product.id ? data.item! : p))
+      );
+      toast.success("Product updated");
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
     }
-    setProducts((prev) =>
-      prev.map((p) => (p.id === product.id ? data.item! : p))
-    );
-    toast.success("Product updated");
   };
 
   const handleDeleteConfirm = async () => {
     if (!deletingProduct) return;
-    const res = await fetch(`/api/admin/products/${deletingProduct.id}`, {
-      method: "DELETE",
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      toast.error(data.error || "Could not delete product");
+    try {
+      const res = await fetch(`/api/admin/products/${deletingProduct.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        toast.error(data.error || "Could not delete product");
+        return;
+      }
+      setProducts((prev) => prev.filter((p) => p.id !== deletingProduct.id));
+      toast.success("Product deleted");
+      router.refresh();
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
+    } finally {
       setDeletingProduct(null);
-      return;
     }
-    setProducts((prev) => prev.filter((p) => p.id !== deletingProduct.id));
-    toast.success("Product deleted");
-    setDeletingProduct(null);
   };
 
   return (
@@ -131,6 +153,7 @@ export function AdminProductsClient({
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7c897d]" />
           <Input
+            aria-label="Search products"
             placeholder="Search by product name or SKU..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -139,7 +162,7 @@ export function AdminProductsClient({
         </div>
         <div className="w-full sm:w-52">
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filter by category">
               <SelectValue placeholder="All Categories" />
             </SelectTrigger>
             <SelectContent>
@@ -159,7 +182,7 @@ export function AdminProductsClient({
               setStatusFilter(val as "all" | "active" | "inactive")
             }
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filter by status">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -201,6 +224,9 @@ export function AdminProductsClient({
                               alt={product.name}
                               fill
                               sizes="48px"
+                              unoptimized={
+                                !isAllowedImageSrc(product.images[0].url)
+                              }
                               className="object-cover"
                             />
                           ) : (
@@ -243,7 +269,8 @@ export function AdminProductsClient({
                             !product.isFeatured
                           )
                         }
-                        aria-label={`Toggle featured for ${product.name}`}
+                        aria-pressed={product.isFeatured}
+                        aria-label={`Featured: ${product.name}`}
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold cursor-pointer ${
                           product.isFeatured
                             ? "bg-[#B7D96B]/35 text-[#173F2B]"
@@ -310,6 +337,7 @@ export function AdminProductsClient({
               ? prev.map((p) => (p.id === saved.id ? saved : p))
               : [saved, ...prev]
           );
+          router.refresh();
         }}
       />
 

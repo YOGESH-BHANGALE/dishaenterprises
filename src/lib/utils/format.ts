@@ -54,7 +54,11 @@ export function generateInquiryReferenceNumber(now: Date = new Date()): string {
   const yyyy = now.getUTCFullYear();
   const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
   const dd = String(now.getUTCDate()).padStart(2, "0");
-  const randomPart = Math.random().toString(36).slice(2, 6).toUpperCase();
+  const randomPart = Math.random()
+    .toString(36)
+    .slice(2, 6)
+    .padEnd(4, "0")
+    .toUpperCase();
   return `DE-${yyyy}${mm}${dd}-${randomPart}`;
 }
 

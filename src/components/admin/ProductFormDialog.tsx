@@ -14,6 +14,13 @@ import type {
 import { DEFAULT_PRODUCT_UNITS } from "@/lib/constants/irrigation";
 import { slugify } from "@/lib/utils/slug";
 import {
+  IMAGE_SRC_HELP,
+  isAllowedImageSrc,
+  NETWORK_ERROR_MESSAGE,
+  toSlugDraft,
+  uploadAdminImage,
+} from "@/components/admin/admin-form-utils";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -32,6 +39,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+
+function hasVariantDetails(v: ProductVariant): boolean {
+  return (
+    v.moq != null ||
+    [
+      v.size,
+      v.sku,
+      v.diameter,
+      v.roll_length,
+      v.thickness,
+      v.material,
+      v.pressure_rating,
+      v.colour,
+    ].some((detail) => detail?.trim())
+  );
+}
 
 interface ProductFormDialogProps {
   open: boolean;
@@ -55,7 +78,10 @@ function ProductFormBody({
   const isEdit = Boolean(initialProduct);
 
   const [categoryId, setCategoryId] = useState<string>(
-    initialProduct?.categoryId ?? categories[0]?.id ?? ""
+    // A product without a category must not be given one just by being edited.
+    initialProduct
+      ? (initialProduct.categoryId ?? "")
+      : (categories[0]?.id ?? "")
   );
   const [name, setName] = useState(initialProduct?.name ?? "");
   const [slug, setSlug] = useState(initialProduct?.slug ?? "");
@@ -116,33 +142,50 @@ function ProductFormBody({
   const [uploadingImage, setUploadingImage] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const handleUploadFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleUploadFiles = async (files: File[]) => {
+    if (files.length === 0) return;
     setUploadingImage(true);
-    try {
-      for (const file of Array.from(files)) {
-        const fd = new FormData();
-        fd.append("file", file);
-        fd.append("folder", "products");
-        const res = await fetch("/api/upload", {
-          method: "POST",
-          body: fd,
-        });
-        const data = (await res.json()) as { url?: string; error?: string };
-        if (!res.ok || !data.url) {
-          toast.error(data.error || `Failed to upload ${file.name}`);
-          continue;
-        }
-        setImages((prev) => [
-          ...prev,
-          { url: data.url!, alt: name || file.name },
-        ]);
+    let uploaded = 0;
+    for (const file of files) {
+      const result = await uploadAdminImage(file, "products");
+      if (!result.ok) {
+        toast.error(`${file.name}: ${result.error}`);
+        continue;
       }
-      toast.success("Image upload complete");
-    } finally {
-      setUploadingImage(false);
+      uploaded += 1;
+      setImages((prev) => [
+        ...prev,
+        { url: result.url, alt: name || file.name },
+      ]);
+    }
+    setUploadingImage(false);
+    if (uploaded > 0) {
+      toast.success(
+        uploaded === files.length
+          ? "Image upload complete"
+          : `${uploaded} of ${files.length} images uploaded`
+      );
     }
   };
+
+  const handleAddImageUrl = () => {
+    const url = manualImageUrl.trim();
+    if (!url) return;
+    if (!isAllowedImageSrc(url)) {
+      toast.error(`This image address will not load on the site. ${IMAGE_SRC_HELP}`);
+      return;
+    }
+    setImages((prev) => [...prev, { url, alt: name || "Product image" }]);
+    setManualImageUrl("");
+  };
+
+  // Enter in these two boxes adds the entry. By default it would save the whole product.
+  const addOnEnter =
+    (add: () => void) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      add();
+    };
 
   const toggleUnit = (unit: string) => {
     setAvailableUnits((prev) => {
@@ -168,10 +211,37 @@ function ProductFormBody({
       toast.error("Product name is required.");
       return;
     }
+    // Each of these would otherwise be left out of the saved product without a word.
+    if (manualImageUrl.trim()) {
+      toast.error('An image URL is typed but not added. Press "Add URL" or clear it.');
+      return;
+    }
+    if (customUnit.trim()) {
+      toast.error('A custom unit is typed but not added. Press "Add" or clear it.');
+      return;
+    }
+    if (specifications.some((s) => s.value.trim() && !s.label.trim())) {
+      toast.error("A specification has a value but no name. Add a name or remove the row.");
+      return;
+    }
+    const unlabelled = variants.findIndex(
+      (v) => !v.label.trim() && hasVariantDetails(v)
+    );
+    if (unlabelled !== -1) {
+      toast.error(`Variant ${unlabelled + 1} needs a label. Add one or remove the variant.`);
+      return;
+    }
+    const badImage = images.findIndex((img) => !isAllowedImageSrc(img.url));
+    if (badImage !== -1) {
+      toast.error(
+        `Image ${badImage + 1} will not load on the site. Remove it. ${IMAGE_SRC_HELP}`
+      );
+      return;
+    }
 
     setSaving(true);
     try {
-      const cleanSlug = slug.trim() || slugify(name);
+      const cleanSlug = slugify(slug) || slugify(name);
       const payload = {
         categoryId: categoryId || null,
         name: name.trim(),
@@ -217,6 +287,8 @@ function ProductFormBody({
       toast.success(isEdit ? "Product updated" : "Product created");
       onSaved(data.item, isEdit);
       onClose();
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
     } finally {
       setSaving(false);
     }
@@ -227,9 +299,9 @@ function ProductFormBody({
           {/* Basic Details */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label>Category</Label>
+              <Label htmlFor="prod-category">Category</Label>
               <Select value={categoryId} onValueChange={setCategoryId}>
-                <SelectTrigger>
+                <SelectTrigger id="prod-category">
                   <SelectValue placeholder="Select category" />
                 </SelectTrigger>
                 <SelectContent>
@@ -249,7 +321,10 @@ function ProductFormBody({
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
-                  if (!isEdit) setSlug(slugify(e.target.value));
+                  // Follow the name only until the slug is edited by hand.
+                  if (!isEdit && slug === slugify(name)) {
+                    setSlug(slugify(e.target.value));
+                  }
                 }}
                 placeholder="e.g., Black Ghadi Pipe (Lay-Flat Pipe)"
                 required
@@ -261,7 +336,8 @@ function ProductFormBody({
               <Input
                 id="prod-slug"
                 value={slug}
-                onChange={(e) => setSlug(slugify(e.target.value))}
+                onChange={(e) => setSlug(toSlugDraft(e.target.value))}
+                onBlur={() => setSlug(slugify(slug))}
                 placeholder="e.g., black-ghadi-pipe-lay-flat"
                 required
               />
@@ -346,7 +422,7 @@ function ProductFormBody({
           <div className="space-y-3 rounded-xl border border-[#dce5d7] bg-[#F8FAF5] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label>Product Images (Multiple Supported)</Label>
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#173F2B] bg-white px-3 py-1.5 text-xs font-semibold text-[#173F2B] hover:bg-[#edf3e8]">
+              <label className="relative focus-within:ring-2 focus-within:ring-[#2E7D50] inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#173F2B] bg-white px-3 py-1.5 text-xs font-semibold text-[#173F2B] hover:bg-[#edf3e8]">
                 {uploadingImage ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
@@ -357,8 +433,13 @@ function ProductFormBody({
                   type="file"
                   accept="image/jpeg,image/png,image/webp,image/avif"
                   multiple
-                  className="hidden"
-                  onChange={(e) => handleUploadFiles(e.target.files)}
+                  className="sr-only"
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    // Cleared so that choosing the same file again still fires.
+                    e.target.value = "";
+                    void handleUploadFiles(files);
+                  }}
                   disabled={uploadingImage}
                 />
               </label>
@@ -369,18 +450,13 @@ function ProductFormBody({
                 placeholder="Or add image URL / path (e.g., /images/cat-black-ghadi-pipe.jpg)"
                 value={manualImageUrl}
                 onChange={(e) => setManualImageUrl(e.target.value)}
+                onKeyDown={addOnEnter(handleAddImageUrl)}
+                aria-label="Image URL or path"
               />
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => {
-                  if (!manualImageUrl.trim()) return;
-                  setImages((prev) => [
-                    ...prev,
-                    { url: manualImageUrl.trim(), alt: name || "Product image" },
-                  ]);
-                  setManualImageUrl("");
-                }}
+                onClick={handleAddImageUrl}
               >
                 Add URL
               </Button>
@@ -399,6 +475,7 @@ function ProductFormBody({
                         alt={img.alt || name || "Product"}
                         fill
                         sizes="160px"
+                        unoptimized={!isAllowedImageSrc(img.url)}
                         className="object-cover"
                       />
                     </div>
@@ -411,6 +488,7 @@ function ProductFormBody({
                           )
                         )
                       }
+                      aria-label={`Image ${idx + 1} alt text`}
                       placeholder="Image alt text"
                       className="h-7 text-[11px]"
                     />
@@ -420,7 +498,7 @@ function ProductFormBody({
                         setImages((prev) => prev.filter((_, i) => i !== idx))
                       }
                       className="absolute right-3 top-3 rounded-md bg-white/90 p-1 text-red-600 shadow-xs hover:bg-red-50 cursor-pointer"
-                      aria-label="Remove image"
+                      aria-label={`Remove image ${idx + 1}`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -442,6 +520,7 @@ function ProductFormBody({
                   <button
                     key={unitOption}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => toggleUnit(unitOption)}
                     className={`rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer ${
                       selected
@@ -459,6 +538,8 @@ function ProductFormBody({
                 placeholder="Add custom unit"
                 value={customUnit}
                 onChange={(e) => setCustomUnit(e.target.value)}
+                onKeyDown={addOnEnter(handleAddCustomUnit)}
+                aria-label="Custom unit"
                 className="h-9 text-xs"
               />
               <Button
@@ -495,6 +576,7 @@ function ProductFormBody({
               {specifications.map((spec, idx) => (
                 <div key={idx} className="flex items-center gap-2">
                   <Input
+                    aria-label={`Specification ${idx + 1} name`}
                     placeholder="Specification Name (e.g., Pressure Rating)"
                     value={spec.label}
                     onChange={(e) =>
@@ -506,6 +588,7 @@ function ProductFormBody({
                     }
                   />
                   <Input
+                    aria-label={`Specification ${idx + 1} value`}
                     placeholder="Value (e.g., 4 kg/cm²)"
                     value={spec.value}
                     onChange={(e) =>
@@ -573,6 +656,7 @@ function ProductFormBody({
                 >
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                     <Input
+                      aria-label={`Variant ${idx + 1} label`}
                       placeholder="Label * (e.g., 2 Inch Black)"
                       value={variant.label}
                       onChange={(e) =>
@@ -584,6 +668,7 @@ function ProductFormBody({
                       }
                     />
                     <Input
+                      aria-label={`Variant ${idx + 1} size`}
                       placeholder="Size (e.g., 63 mm)"
                       value={variant.size ?? ""}
                       onChange={(e) =>
@@ -595,6 +680,7 @@ function ProductFormBody({
                       }
                     />
                     <Input
+                      aria-label={`Variant ${idx + 1} diameter`}
                       placeholder="Diameter"
                       value={variant.diameter ?? ""}
                       onChange={(e) =>
@@ -606,6 +692,7 @@ function ProductFormBody({
                       }
                     />
                     <Input
+                      aria-label={`Variant ${idx + 1} roll length`}
                       placeholder="Roll Length"
                       value={variant.roll_length ?? ""}
                       onChange={(e) =>
@@ -621,6 +708,7 @@ function ProductFormBody({
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-5 items-center">
                     <Input
+                      aria-label={`Variant ${idx + 1} thickness`}
                       placeholder="Thickness"
                       value={variant.thickness ?? ""}
                       onChange={(e) =>
@@ -632,6 +720,7 @@ function ProductFormBody({
                       }
                     />
                     <Input
+                      aria-label={`Variant ${idx + 1} pressure rating`}
                       placeholder="Pressure Rating"
                       value={variant.pressure_rating ?? ""}
                       onChange={(e) =>
@@ -645,6 +734,7 @@ function ProductFormBody({
                       }
                     />
                     <Input
+                      aria-label={`Variant ${idx + 1} SKU`}
                       placeholder="Variant SKU"
                       value={variant.sku ?? ""}
                       onChange={(e) =>
@@ -658,6 +748,7 @@ function ProductFormBody({
                     <Input
                       type="number"
                       min={1}
+                      aria-label={`Variant ${idx + 1} minimum order quantity`}
                       placeholder="Variant MOQ"
                       value={variant.moq ?? ""}
                       onChange={(e) =>
@@ -708,7 +799,11 @@ function ProductFormBody({
                   Visible to customers and selectable for enquiry
                 </div>
               </div>
-              <Switch checked={isActive} onCheckedChange={setIsActive} />
+              <Switch
+                checked={isActive}
+                onCheckedChange={setIsActive}
+                aria-label="Active in Public Catalogue"
+              />
             </div>
 
             <div className="flex items-center justify-between rounded-xl border border-[#dce5d7] bg-white px-4 py-3">
@@ -720,7 +815,11 @@ function ProductFormBody({
                   Highlights this product on landing page
                 </div>
               </div>
-              <Switch checked={isFeatured} onCheckedChange={setIsFeatured} />
+              <Switch
+                checked={isFeatured}
+                onCheckedChange={setIsFeatured}
+                aria-label="Featured on Homepage"
+              />
             </div>
           </div>
 
@@ -749,7 +848,7 @@ function ProductFormBody({
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving || uploadingImage}>
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
               {isEdit ? "Save Product Changes" : "Create Product"}
             </Button>
@@ -768,7 +867,11 @@ export function ProductFormDialog({
   const isEdit = Boolean(initialProduct);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl">
+      <DialogContent
+        className="max-w-4xl"
+        // A click outside, including on an error message, would discard the form.
+        onInteractOutside={(e) => e.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle>
             {isEdit ? `Edit Product: ${initialProduct?.name}` : "Add New Product"}

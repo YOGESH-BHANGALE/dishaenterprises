@@ -11,7 +11,9 @@ const publicEnvSchema = z.object({
 const serverEnvSchema = publicEnvSchema.extend({
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
   RESEND_API_KEY: z.string().optional(),
-  OWNER_EMAIL: z.string().email().optional().or(z.literal("")),
+  // Not checked as an address here: this schema guards the database client, and a
+  // typo in a notification setting must not stop enquiries from being saved.
+  OWNER_EMAIL: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   WHATSAPP_ACCESS_TOKEN: z.string().optional(),
   WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Loader2,
@@ -16,7 +17,11 @@ import type { InquiryEntity } from "@/models/inquiry.model";
 import type { InquiryStatus } from "@/types/database";
 import { INQUIRY_STATUSES } from "@/lib/constants/irrigation";
 import { formatDateTimeIN } from "@/lib/utils/format";
-import { buildAdminToCustomerWhatsAppLink } from "@/services/whatsapp.service";
+import {
+  describeRetryOutcome,
+  NETWORK_ERROR_MESSAGE,
+  type RetryNotificationsResult,
+} from "@/components/admin/admin-form-utils";
 import {
   InquiryStatusBadge,
   NotificationStatusBadge,
@@ -35,16 +40,29 @@ import {
 
 export function AdminEnquiryDetailClient({
   initialInquiry,
+  waUrl,
 }: {
   initialInquiry: InquiryEntity;
+  waUrl: string;
 }) {
+  const router = useRouter();
   const [inquiry, setInquiry] = useState<InquiryEntity>(initialInquiry);
   const [status, setStatus] = useState<InquiryStatus>(initialInquiry.status);
   const [adminNotes, setAdminNotes] = useState(initialInquiry.adminNotes ?? "");
   const [saving, setSaving] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
-  const waUrl = buildAdminToCustomerWhatsAppLink(inquiry);
+  // The page stays mounted between visits. Take newer data from the server, but
+  // keep a status or note that has been changed here and not saved yet.
+  const [syncedInquiry, setSyncedInquiry] = useState(initialInquiry);
+  if (syncedInquiry !== initialInquiry) {
+    setSyncedInquiry(initialInquiry);
+    setInquiry(initialInquiry);
+    if (status === inquiry.status) setStatus(initialInquiry.status);
+    if (adminNotes.trim() === (inquiry.adminNotes ?? "").trim()) {
+      setAdminNotes(initialInquiry.adminNotes ?? "");
+    }
+  }
 
   const handleSaveStatus = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,6 +86,9 @@ export function AdminEnquiryDetailClient({
       }
       setInquiry(data.item);
       toast.success("Enquiry status & notes updated");
+      router.refresh();
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
     } finally {
       setSaving(false);
     }
@@ -80,10 +101,16 @@ export function AdminEnquiryDetailClient({
         `/api/admin/enquiries/${inquiry.id}/retry-notifications`,
         { method: "POST" }
       );
+      const data = (await res.json().catch(() => ({}))) as {
+        notifications?: RetryNotificationsResult;
+        error?: string;
+      };
       if (!res.ok) {
-        toast.error("Failed to retry notifications");
+        toast.error(data.error || "Failed to retry notifications");
         return;
       }
+      const outcome = describeRetryOutcome(data.notifications ?? {});
+      toast[outcome.tone](outcome.message);
       const reloadRes = await fetch(`/api/admin/enquiries/${inquiry.id}`);
       const reloadData = (await reloadRes.json().catch(() => ({}))) as {
         item?: InquiryEntity;
@@ -91,7 +118,9 @@ export function AdminEnquiryDetailClient({
       if (reloadData.item) {
         setInquiry(reloadData.item);
       }
-      toast.success("Notification retry completed — check delivery logs");
+      router.refresh();
+    } catch {
+      toast.error(NETWORK_ERROR_MESSAGE);
     } finally {
       setRetrying(false);
     }
@@ -119,31 +148,37 @@ export function AdminEnquiryDetailClient({
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" asChild>
-            <a href={waUrl} target="_blank" rel="noopener noreferrer">
-              <MessageSquare className="h-4 w-4" />
-              WhatsApp Customer
-            </a>
-          </Button>
-          {inquiry.email && (
-            <Button variant="outline" asChild>
-              <a
-                href={`mailto:${inquiry.email}?subject=${encodeURIComponent(
-                  `Quotation Regarding DishaEnterprises Enquiry ${inquiry.referenceNumber}`
-                )}`}
-              >
-                <Mail className="h-4 w-4" />
-                Email Customer
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" asChild>
+              <a href={waUrl} target="_blank" rel="noopener noreferrer">
+                <MessageSquare className="h-4 w-4" />
+                WhatsApp Customer
               </a>
             </Button>
-          )}
-          <Button variant="outline" asChild>
-            <a href={`tel:${inquiry.mobileNumber}`}>
-              <Phone className="h-4 w-4" />
-              Call Customer
-            </a>
-          </Button>
+            {inquiry.email && (
+              <Button variant="outline" asChild>
+                <a
+                  href={`mailto:${inquiry.email}?subject=${encodeURIComponent(
+                    `Quotation Regarding DishaEnterprises Enquiry ${inquiry.referenceNumber}`
+                  )}`}
+                >
+                  <Mail className="h-4 w-4" />
+                  Email Customer
+                </a>
+              </Button>
+            )}
+            <Button variant="outline" asChild>
+              <a href={`tel:${inquiry.mobileNumber}`}>
+                <Phone className="h-4 w-4" />
+                Call Customer
+              </a>
+            </Button>
+          </div>
+          <p className="text-xs text-[#5b675d]">
+            WhatsApp opens with a prefilled message. You must press Send in
+            WhatsApp to deliver it.
+          </p>
         </div>
       </div>
 

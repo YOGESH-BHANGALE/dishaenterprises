@@ -33,6 +33,9 @@ const RequirementsContext = createContext<RequirementsContextValue | null>(null)
 
 const listeners = new Set<() => void>();
 let inMemorySnapshot = EMPTY_ARRAY_JSON;
+// Set when the browser refuses writes (quota, restricted storage) even though
+// reads still work, so the in-memory list stays the source of truth.
+let storageWriteFailed = false;
 
 function subscribeToStore(callback: () => void) {
   listeners.add(callback);
@@ -55,6 +58,7 @@ function subscribeToStore(callback: () => void) {
 
 function getStoreSnapshot(): string {
   if (typeof window === "undefined") return EMPTY_ARRAY_JSON;
+  if (storageWriteFailed) return inMemorySnapshot;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw !== null) {
@@ -77,13 +81,51 @@ function writeStoreItems(nextItems: RequirementItem[]) {
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(STORAGE_KEY, serialized);
+      storageWriteFailed = false;
     } catch {
       // Fallback to inMemorySnapshot in restricted storage contexts
+      storageWriteFailed = true;
     }
   }
   for (const listener of listeners) {
     listener();
   }
+}
+
+function isUsableItem(value: unknown): value is RequirementItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Partial<RequirementItem>;
+  const requiredText = [
+    item.key,
+    item.productId,
+    item.productName,
+    item.variantId,
+    item.variantLabel,
+    item.unit,
+  ];
+  return (
+    requiredText.every((text) => typeof text === "string" && text !== "") &&
+    typeof item.quantity === "number" &&
+    item.quantity > 0 &&
+    (item.imageUrl == null || typeof item.imageUrl === "string") &&
+    (item.moq == null || typeof item.moq === "number") &&
+    (item.itemNote == null || typeof item.itemNote === "string")
+  );
+}
+
+// Stored data can be corrupt or from an older release, so unusable entries are
+// dropped instead of crashing every page that shows the list.
+function parseStoredItems(raw: string): RequirementItem[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(isUsableItem) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readStoreItems(): RequirementItem[] {
+  return parseStoredItems(getStoreSnapshot());
 }
 
 const noopSubscribe = () => () => {};
@@ -113,45 +155,44 @@ export function RequirementsProvider({
   );
   const [isDrawerOpen, setDrawerOpen] = useState(false);
 
-  const items = useMemo<RequirementItem[]>(() => {
-    try {
-      const parsed = JSON.parse(rawSnapshot);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }, [rawSnapshot]);
+  const items = useMemo<RequirementItem[]>(
+    () => parseStoredItems(rawSnapshot),
+    [rawSnapshot]
+  );
 
   const addRequirement = useCallback(
     (incoming: Omit<RequirementItem, "key">) => {
-      const current = (() => {
-        try {
-          const parsed = JSON.parse(getStoreSnapshot());
-          return Array.isArray(parsed) ? (parsed as RequirementItem[]) : [];
-        } catch {
-          return [];
-        }
-      })();
+      const current = readStoreItems();
 
-      const key = buildRequirementKey(
+      const baseKey = buildRequirementKey(
         incoming.productId,
         incoming.variantId,
         incoming.unit
       );
+      const incomingNote = incoming.itemNote?.trim() ?? "";
 
-      const idx = current.findIndex((x) => x.key === key);
+      // A different note is a different specification (e.g. another roll
+      // length), so only identical requests are added together.
+      const idx = current.findIndex(
+        (x) =>
+          buildRequirementKey(x.productId, x.variantId, x.unit) === baseKey &&
+          (x.itemNote?.trim() ?? "") === incomingNote
+      );
       let next: RequirementItem[];
       if (idx >= 0) {
         next = [...current];
         const existing = next[idx];
         next[idx] = {
           ...existing,
+          ...incoming,
+          key: existing.key,
           quantity: existing.quantity + incoming.quantity,
-          itemNote: incoming.itemNote?.trim()
-            ? incoming.itemNote.trim()
-            : existing.itemNote,
         };
       } else {
+        let key = baseKey;
+        for (let n = 2; current.some((x) => x.key === key); n += 1) {
+          key = `${baseKey}::${n}`;
+        }
         next = [...current, { ...incoming, key }];
       }
 
@@ -170,14 +211,7 @@ export function RequirementsProvider({
 
   const updateQuantity = useCallback((key: string, quantity: number) => {
     if (!Number.isFinite(quantity) || quantity <= 0) return;
-    const current = (() => {
-      try {
-        const parsed = JSON.parse(getStoreSnapshot());
-        return Array.isArray(parsed) ? (parsed as RequirementItem[]) : [];
-      } catch {
-        return [];
-      }
-    })();
+    const current = readStoreItems();
 
     const next = current.map((item) => {
       if (item.key !== key) return item;
@@ -191,14 +225,7 @@ export function RequirementsProvider({
   }, []);
 
   const updateItemNote = useCallback((key: string, itemNote: string) => {
-    const current = (() => {
-      try {
-        const parsed = JSON.parse(getStoreSnapshot());
-        return Array.isArray(parsed) ? (parsed as RequirementItem[]) : [];
-      } catch {
-        return [];
-      }
-    })();
+    const current = readStoreItems();
 
     const next = current.map((item) =>
       item.key === key ? { ...item, itemNote } : item
@@ -207,14 +234,7 @@ export function RequirementsProvider({
   }, []);
 
   const removeRequirement = useCallback((key: string) => {
-    const current = (() => {
-      try {
-        const parsed = JSON.parse(getStoreSnapshot());
-        return Array.isArray(parsed) ? (parsed as RequirementItem[]) : [];
-      } catch {
-        return [];
-      }
-    })();
+    const current = readStoreItems();
     writeStoreItems(current.filter((item) => item.key !== key));
   }, []);
 

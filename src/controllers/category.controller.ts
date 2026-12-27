@@ -2,12 +2,18 @@ import { cacheLife, cacheTag, revalidateTag } from "next/cache";
 import { isSupabaseAdminConfigured, isSupabasePublicConfigured } from "@/config/env";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { categoryPayloadSchema } from "@/lib/validations/product.schema";
+import {
+  categoryPayloadSchema,
+  categoryUpdateSchema,
+} from "@/lib/validations/product.schema";
+import { EXPIRE_NOW, FAILED_LOOKUP_CACHE_LIFE } from "@/lib/utils/cache-life";
+import { RequestValidationError } from "@/lib/utils/errors";
 import type { CategoryEntity } from "@/models/category.model";
 import {
   categoryRepository,
   ConfigurationError,
 } from "@/repositories/category.repository";
+import { productRepository } from "@/repositories/product.repository";
 import { authService } from "@/services/auth.service";
 
 export interface PublicCategoriesResult {
@@ -18,24 +24,27 @@ export interface PublicCategoriesResult {
 
 async function fetchCachedActiveCategories(): Promise<PublicCategoriesResult> {
   "use cache";
-  cacheLife("minutes");
   cacheTag("categories", "catalogue");
 
   if (!isSupabasePublicConfigured()) {
+    cacheLife("minutes");
     return { configured: false, categories: [] };
   }
 
   try {
     const categories = await categoryRepository.findActiveCategories();
+    cacheLife("minutes");
     return { configured: true, categories };
   } catch (err) {
+    cacheLife(FAILED_LOOKUP_CACHE_LIFE);
     if (err instanceof ConfigurationError) {
       return { configured: false, categories: [] };
     }
+    console.error("[catalogue] could not load categories:", err);
     return {
       configured: true,
       categories: [],
-      error: err instanceof Error ? err.message : "Failed to load categories.",
+      error: "Categories could not be loaded. Please try again in a moment.",
     };
   }
 }
@@ -53,6 +62,18 @@ async function fetchCachedCategoryBySlug(
 
   const category = await categoryRepository.findBySlug(slug, false);
   return { configured: true, category };
+}
+
+/** `/products/[slug]` looks for a category first, so a shared slug hides the product. */
+async function assertSlugNotUsedByProduct(
+  slug: string,
+  db: Parameters<typeof categoryRepository.create>[1]
+) {
+  if (await productRepository.findBySlug(slug, true, db)) {
+    throw new RequestValidationError(
+      `The slug "${slug}" is already used by a product. Please choose another.`
+    );
+  }
 }
 
 export class CategoryController {
@@ -76,7 +97,7 @@ export class CategoryController {
     await authService.requireAdminApi();
     const parsed = categoryPayloadSchema.safeParse(rawBody);
     if (!parsed.success) {
-      throw new Error(
+      throw new RequestValidationError(
         parsed.error.issues[0]?.message || "Invalid category payload."
       );
     }
@@ -85,6 +106,7 @@ export class CategoryController {
       ? createAdminSupabaseClient()
       : await createServerSupabaseClient();
 
+    await assertSlugNotUsedByProduct(parsed.data.slug, db);
     const created = await categoryRepository.create(
       {
         name: parsed.data.name,
@@ -97,16 +119,16 @@ export class CategoryController {
       db
     );
 
-    revalidateTag("categories", "max");
-    revalidateTag("catalogue", "max");
+    revalidateTag("categories", EXPIRE_NOW);
+    revalidateTag("catalogue", EXPIRE_NOW);
     return created;
   }
 
   async updateCategory(id: string, rawBody: unknown): Promise<CategoryEntity> {
     await authService.requireAdminApi();
-    const parsed = categoryPayloadSchema.partial().safeParse(rawBody);
+    const parsed = categoryUpdateSchema.safeParse(rawBody);
     if (!parsed.success) {
-      throw new Error(
+      throw new RequestValidationError(
         parsed.error.issues[0]?.message || "Invalid category update payload."
       );
     }
@@ -115,6 +137,9 @@ export class CategoryController {
       ? createAdminSupabaseClient()
       : await createServerSupabaseClient();
 
+    if (parsed.data.slug !== undefined) {
+      await assertSlugNotUsedByProduct(parsed.data.slug, db);
+    }
     const updated = await categoryRepository.update(
       id,
       {
@@ -136,9 +161,9 @@ export class CategoryController {
       db
     );
 
-    revalidateTag("categories", "max");
-    revalidateTag("catalogue", "max");
-    revalidateTag(`category:${updated.slug}`, "max");
+    revalidateTag("categories", EXPIRE_NOW);
+    revalidateTag("catalogue", EXPIRE_NOW);
+    revalidateTag(`category:${updated.slug}`, EXPIRE_NOW);
     return updated;
   }
 
@@ -149,8 +174,8 @@ export class CategoryController {
       : await createServerSupabaseClient();
 
     await categoryRepository.delete(id, db);
-    revalidateTag("categories", "max");
-    revalidateTag("catalogue", "max");
+    revalidateTag("categories", EXPIRE_NOW);
+    revalidateTag("catalogue", EXPIRE_NOW);
   }
 }
 

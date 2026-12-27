@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CategoryRepository } from "@/repositories/category.repository";
+import { NotFoundError } from "@/lib/utils/errors";
 import { createMockSupabaseClient } from "../helpers/supabaseMock";
 
 describe("CategoryRepository", () => {
@@ -117,5 +118,32 @@ describe("CategoryRepository", () => {
 
     await repo.delete("cat-new", client);
     expect(deletedId).toBe("cat-new");
+  });
+
+  it("leaves the product count unset when it could not be read", async () => {
+    const client = createMockSupabaseClient({
+      categories: () => ({ data: [{ id: "cat-1", name: "Grommet" }], error: null }),
+      products: () => ({ data: null, error: { message: "timeout" } }),
+    });
+    for (const list of [
+      await repo.findActiveCategories(client),
+      await repo.findAllCategories(client),
+    ]) {
+      expect(list[0]).not.toHaveProperty("productCount");
+    }
+  });
+
+  it("updates only the fields it is given and reports an unknown id", async () => {
+    let written: unknown;
+    const client = createMockSupabaseClient({
+      categories: ({ payload }) => {
+        written = payload;
+        return { data: null, error: { message: "0 rows", code: "PGRST116" } };
+      },
+    });
+    await expect(
+      repo.update("nope", { is_active: false }, client)
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(written).toEqual({ is_active: false });
   });
 });

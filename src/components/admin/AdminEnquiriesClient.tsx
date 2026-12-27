@@ -24,6 +24,8 @@ import {
 export function AdminEnquiriesClient({
   inquiries,
   total,
+  page,
+  totalPages,
   initialSearch,
   initialStatus,
   initialDateFrom,
@@ -31,6 +33,8 @@ export function AdminEnquiriesClient({
 }: {
   inquiries: InquiryEntity[];
   total: number;
+  page: number;
+  totalPages: number;
   initialSearch: string;
   initialStatus: string;
   initialDateFrom: string;
@@ -44,6 +48,22 @@ export function AdminEnquiriesClient({
   const [dateFrom, setDateFrom] = useState(initialDateFrom);
   const [dateTo, setDateTo] = useState(initialDateTo);
 
+  // State survives a change of search params, so follow the URL when it changes.
+  const urlFilters = JSON.stringify([
+    initialSearch,
+    initialStatus,
+    initialDateFrom,
+    initialDateTo,
+  ]);
+  const [appliedFilters, setAppliedFilters] = useState(urlFilters);
+  if (urlFilters !== appliedFilters) {
+    setAppliedFilters(urlFilters);
+    setSearch(initialSearch);
+    setStatus(initialStatus);
+    setDateFrom(initialDateFrom);
+    setDateTo(initialDateTo);
+  }
+
   const applyFilters = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const params = new URLSearchParams();
@@ -53,6 +73,14 @@ export function AdminEnquiriesClient({
     if (dateTo) params.set("dateTo", dateTo);
     const qs = params.toString();
     router.push(qs ? `/admin/enquiries?${qs}` : "/admin/enquiries");
+  };
+
+  const pageHref = (target: number) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (target > 1) params.set("page", String(target));
+    else params.delete("page");
+    const qs = params.toString();
+    return qs ? `/admin/enquiries?${qs}` : "/admin/enquiries";
   };
 
   const exportUrl = (() => {
@@ -90,6 +118,7 @@ export function AdminEnquiriesClient({
         <div className="relative lg:col-span-4">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7c897d]" />
           <Input
+            aria-label="Search enquiries"
             placeholder="Search customer name, mobile, or ref ID..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -99,7 +128,7 @@ export function AdminEnquiriesClient({
 
         <div className="lg:col-span-3">
           <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filter by status">
               <SelectValue placeholder="All Statuses" />
             </SelectTrigger>
             <SelectContent>
@@ -234,6 +263,35 @@ export function AdminEnquiriesClient({
           </div>
         )}
       </div>
+
+      {totalPages > 1 && (
+        <nav
+          aria-label="Enquiry pages"
+          className="flex items-center justify-between gap-3 text-xs font-semibold text-[#5b675d]"
+        >
+          {page > 1 ? (
+            <Button variant="outline" size="sm" asChild>
+              <Link href={pageHref(page - 1)}>Previous</Link>
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" disabled>
+              Previous
+            </Button>
+          )}
+          <span>
+            Page {page} of {totalPages}
+          </span>
+          {page < totalPages ? (
+            <Button variant="outline" size="sm" asChild>
+              <Link href={pageHref(page + 1)}>Next</Link>
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" disabled>
+              Next
+            </Button>
+          )}
+        </nav>
+      )}
     </div>
   );
 }

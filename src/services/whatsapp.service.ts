@@ -201,7 +201,8 @@ export class WhatsAppService {
           type: "text",
           text: {
             preview_url: false,
-            body: buildOwnerWhatsAppMessageText(inquiry),
+            // Meta rejects longer text, which would drop the largest enquiries.
+            body: buildOwnerWhatsAppMessageText(inquiry).slice(0, 4096),
           },
         };
 

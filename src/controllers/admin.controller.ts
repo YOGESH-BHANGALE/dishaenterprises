@@ -4,6 +4,8 @@ import { DEFAULT_SITE_SETTINGS } from "@/config/site";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { siteSettingsPayloadSchema } from "@/lib/validations/admin.schema";
+import { EXPIRE_NOW, FAILED_LOOKUP_CACHE_LIFE } from "@/lib/utils/cache-life";
+import { RequestValidationError } from "@/lib/utils/errors";
 import type { SiteSettingsEntity } from "@/models/admin.model";
 import { inquiryRepository } from "@/repositories/inquiry.repository";
 import { settingsRepository } from "@/repositories/settings.repository";
@@ -11,14 +13,22 @@ import { authService } from "@/services/auth.service";
 
 async function fetchCachedSiteSettings(): Promise<SiteSettingsEntity> {
   "use cache";
-  cacheLife("minutes");
   cacheTag("site-settings");
 
   if (!isSupabasePublicConfigured()) {
+    cacheLife("minutes");
     return DEFAULT_SITE_SETTINGS;
   }
 
-  return settingsRepository.getSiteSettings();
+  const settings = await settingsRepository.getSiteSettings();
+  // The repository returns this object when the read failed. Caching it for longer
+  // would leave the placeholder phone number on the site after a brief outage.
+  if (settings === DEFAULT_SITE_SETTINGS) {
+    cacheLife(FAILED_LOOKUP_CACHE_LIFE);
+  } else {
+    cacheLife("minutes");
+  }
+  return settings;
 }
 
 export class AdminController {
@@ -55,14 +65,15 @@ export class AdminController {
     const db = isSupabaseAdminConfigured()
       ? createAdminSupabaseClient()
       : await createServerSupabaseClient();
-    return settingsRepository.getSiteSettings(db);
+    // Must fail rather than fall back: the form saves back whatever it was given.
+    return settingsRepository.getSiteSettingsOrThrow(db);
   }
 
   async updateSiteSettings(rawBody: unknown): Promise<SiteSettingsEntity> {
     await authService.requireAdminApi();
     const parsed = siteSettingsPayloadSchema.safeParse(rawBody);
     if (!parsed.success) {
-      throw new Error(
+      throw new RequestValidationError(
         parsed.error.issues[0]?.message || "Invalid website settings payload."
       );
     }
@@ -93,7 +104,7 @@ export class AdminController {
       db
     );
 
-    revalidateTag("site-settings", "max");
+    revalidateTag("site-settings", EXPIRE_NOW);
     return updated;
   }
 }

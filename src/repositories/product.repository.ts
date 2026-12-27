@@ -10,6 +10,12 @@ import {
 import { createPublicSupabaseClient } from "@/lib/supabase/public";
 import { isSupabasePublicConfigured } from "@/config/env";
 import { ConfigurationError } from "@/repositories/category.repository";
+import { isMissingRowError, NotFoundError } from "@/lib/utils/errors";
+import {
+  buildSearchFilter,
+  RANGE_NOT_SATISFIABLE,
+  toPositiveInt,
+} from "@/lib/utils/postgrest";
 
 export type ProductSortOption = "featured" | "newest" | "name-asc" | "name-desc";
 
@@ -65,8 +71,8 @@ export class ProductRepository {
     client?: SupabaseClient<Database>
   ): Promise<PaginatedProductsResult> {
     const db = this.getReadClient(client);
-    const page = Math.max(1, filters.page ?? 1);
-    const pageSize = Math.min(48, Math.max(1, filters.pageSize ?? 12));
+    const page = toPositiveInt(filters.page, 1, 1_000_000);
+    const pageSize = toPositiveInt(filters.pageSize, 12, 48);
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
 
@@ -108,13 +114,11 @@ export class ProductRepository {
       query = query.eq("is_featured", true);
     }
 
-    if (filters.search?.trim()) {
-      const term = filters.search.trim().replace(/[%_]/g, "");
-      if (term) {
-        query = query.or(
-          `name.ilike.%${term}%,short_description.ilike.%${term}%,sku.ilike.%${term}%`
-        );
-      }
+    const term = filters.search?.trim();
+    if (term) {
+      query = query.or(
+        buildSearchFilter(["name", "short_description", "sku"], term)
+      );
     }
 
     switch (filters.sort) {
@@ -136,9 +140,17 @@ export class ProductRepository {
         break;
     }
 
-    const { data, error, count } = await query.range(from, to);
+    // Sort keys can tie (seeded products share one created_at), and without a unique
+    // last key a tied row can repeat on one page and be missing from another.
+    const { data, error, count } = await query
+      .order("id", { ascending: true })
+      .range(from, to);
 
     if (error) {
+      if (error.code === RANGE_NOT_SATISFIABLE && page > 1) {
+        const firstPage = await this.findPublicProducts({ ...filters, page: 1 }, db);
+        return { ...firstPage, items: [], page };
+      }
       throw new Error(`Failed to fetch products: ${error.message}`);
     }
 
@@ -177,13 +189,11 @@ export class ProductRepository {
     } else if (filters.status === "inactive") {
       query = query.eq("is_active", false);
     }
-    if (filters.search?.trim()) {
-      const term = filters.search.trim().replace(/[%_]/g, "");
-      if (term) {
-        query = query.or(
-          `name.ilike.%${term}%,sku.ilike.%${term}%,short_description.ilike.%${term}%`
-        );
-      }
+    const term = filters.search?.trim();
+    if (term) {
+      query = query.or(
+        buildSearchFilter(["name", "sku", "short_description"], term)
+      );
     }
 
     const { data, error } = await query;
@@ -251,7 +261,7 @@ export class ProductRepository {
     const db = this.getReadClient(client);
     const { data, error } = await db
       .from("products")
-      .select("*, categories(id, name, slug)")
+      .select("*, categories(id, name, slug, is_active)")
       .in("id", ids)
       .eq("is_active", true);
 
@@ -259,9 +269,11 @@ export class ProductRepository {
       throw new Error(`Failed to fetch products by ids: ${error.message}`);
     }
 
-    return ((data ?? []) as ProductRowWithCategory[]).map((row) =>
-      this.mapJoinedRow(row)
-    );
+    // Enquiries call this with the service role client, so RLS does not hide
+    // products whose category has been deactivated.
+    return ((data ?? []) as ProductRowWithCategory[])
+      .filter((row) => row.categories?.is_active !== false)
+      .map((row) => this.mapJoinedRow(row));
   }
 
   async findRelatedProducts(
@@ -342,6 +354,9 @@ export class ProductRepository {
       .select("*, categories(id, name, slug)")
       .single();
 
+    if (isMissingRowError(error)) {
+      throw new NotFoundError("Product not found.");
+    }
     if (error || !data) {
       throw new Error(error?.message || "Failed to update product.");
     }
@@ -351,6 +366,9 @@ export class ProductRepository {
 
   async delete(id: string, client: SupabaseClient<Database>): Promise<void> {
     const { error } = await client.from("products").delete().eq("id", id);
+    if (isMissingRowError(error)) {
+      throw new NotFoundError("Product not found.");
+    }
     if (error) {
       throw new Error(error.message || "Failed to delete product.");
     }

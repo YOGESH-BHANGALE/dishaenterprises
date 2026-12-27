@@ -32,7 +32,9 @@ export async function GET(request: NextRequest) {
       .toISOString()
       .slice(0, 10)}.csv`;
 
-    return new NextResponse(csv, {
+    // Excel assumes a legacy code page unless a CSV starts with a byte order mark,
+    // which garbles Hindi or Marathi names and the dashes in product labels.
+    return new NextResponse(`\uFEFF${csv}`, {
       status: 200,
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

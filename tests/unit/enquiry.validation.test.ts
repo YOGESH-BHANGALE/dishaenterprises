@@ -69,6 +69,16 @@ describe("Enquiry validation schema", () => {
     expect(belowMoq.success).toBe(false);
   });
 
+  it("rejects product ids that are not UUIDs and oversized submissions", () => {
+    const [item] = validBase.items;
+    const withItems = (items: unknown[]) =>
+      enquirySubmissionSchema.safeParse({ ...validBase, items }).success;
+    expect(withItems([{ ...item, productId: "abc" }])).toBe(false);
+    expect(withItems([{ ...item, unit: "x".repeat(101) }])).toBe(false);
+    expect(withItems(Array(100).fill(item))).toBe(true);
+    expect(withItems(Array(101).fill(item))).toBe(false);
+  });
+
   it("rejects empty items list and honeypot spam submissions", () => {
     const emptyItems = enquirySubmissionSchema.safeParse({
       ...validBase,

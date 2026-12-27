@@ -36,6 +36,14 @@ export function CatalogueFilterBar({
 
   const [searchValue, setSearchValue] = useState(initialSearch);
 
+  // This component stays mounted when only the query string changes, so follow
+  // the URL when it moves (back button, "Products" link, cleared filters).
+  const [syncedSearch, setSyncedSearch] = useState(initialSearch);
+  if (initialSearch !== syncedSearch) {
+    setSyncedSearch(initialSearch);
+    setSearchValue(initialSearch);
+  }
+
   const pushParams = (updates: Record<string, string | null>) => {
     const params = new URLSearchParams(searchParams.toString());
     for (const [key, val] of Object.entries(updates)) {

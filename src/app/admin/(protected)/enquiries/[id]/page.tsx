@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { authService } from "@/services/auth.service";
 import { enquiryController } from "@/controllers/enquiry.controller";
+import { buildAdminToCustomerWhatsAppLink } from "@/services/whatsapp.service";
 import { AdminEnquiryDetailClient } from "@/components/admin/AdminEnquiryDetailClient";
 
 export default async function AdminEnquiryDetailPage({
@@ -16,5 +17,10 @@ export default async function AdminEnquiryDetailPage({
     notFound();
   }
 
-  return <AdminEnquiryDetailClient initialInquiry={inquiry} />;
+  return (
+    <AdminEnquiryDetailClient
+      initialInquiry={inquiry}
+      waUrl={buildAdminToCustomerWhatsAppLink(inquiry)}
+    />
+  );
 }

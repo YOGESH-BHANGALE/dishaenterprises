@@ -45,6 +45,8 @@ export default async function AdminEnquiriesPage({
     <AdminEnquiriesClient
       inquiries={result.items}
       total={result.total}
+      page={page}
+      totalPages={result.totalPages}
       initialSearch={search}
       initialStatus={status}
       initialDateFrom={dateFrom}

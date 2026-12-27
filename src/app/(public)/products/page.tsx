@@ -1,14 +1,13 @@
 import { Suspense } from "react";
-import Link from "next/link";
 import type { Metadata } from "next";
 import { categoryController } from "@/controllers/category.controller";
 import { productController } from "@/controllers/product.controller";
 import type { ProductSortOption } from "@/repositories/product.repository";
 import { CatalogueFilterBar } from "@/components/products/CatalogueFilterBar";
+import { CataloguePagination } from "@/components/products/CataloguePagination";
 import { ProductGridWithModal } from "@/components/products/ProductGridWithModal";
 import { CatalogueStateCard } from "@/components/layout/CatalogueStateCard";
 import { ProductGridSkeleton } from "@/components/skeletons/CatalogueSkeletons";
-import { Button } from "@/components/ui/button";
 
 export const metadata: Metadata = {
   title: "Products Catalogue | Irrigation Fittings & Black Ghadi Pipe",
@@ -88,6 +87,8 @@ async function CatalogueContent({
           mode="error"
           title="Unable to Load Product Catalogue"
           description={productsRes.error}
+          actionHref="/products"
+          actionLabel="Reset Filters"
         />
       ) : productsRes.data.items.length === 0 ? (
         <CatalogueStateCard
@@ -113,35 +114,11 @@ async function CatalogueContent({
 
           <ProductGridWithModal products={productsRes.data.items} />
 
-          {productsRes.data.totalPages > 1 && (
-            <div className="flex items-center justify-center gap-2 pt-4">
-              {page > 1 && (
-                <Button variant="outline" asChild>
-                  <Link href={buildPageHref(page - 1)}>Previous</Link>
-                </Button>
-              )}
-              {Array.from({ length: productsRes.data.totalPages }).map(
-                (_, idx) => {
-                  const num = idx + 1;
-                  return (
-                    <Button
-                      key={num}
-                      variant={num === page ? "default" : "outline"}
-                      size="sm"
-                      asChild
-                    >
-                      <Link href={buildPageHref(num)}>{num}</Link>
-                    </Button>
-                  );
-                }
-              )}
-              {page < productsRes.data.totalPages && (
-                <Button variant="outline" asChild>
-                  <Link href={buildPageHref(page + 1)}>Next</Link>
-                </Button>
-              )}
-            </div>
-          )}
+          <CataloguePagination
+            page={page}
+            totalPages={productsRes.data.totalPages}
+            buildHref={buildPageHref}
+          />
         </>
       )}
     </div>

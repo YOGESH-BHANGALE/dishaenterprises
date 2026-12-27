@@ -3,7 +3,7 @@ import type { Database } from "@/types/database";
 
 export interface QueryResponse<T = unknown> {
   data: T;
-  error: { message: string } | null;
+  error: { message: string; code?: string } | null;
   count?: number | null;
 }
 

@@ -35,6 +35,26 @@ export class SettingsRepository {
     }
   }
 
+  /**
+   * For the admin settings form: a failed read must not look like real settings,
+   * because saving the form would overwrite the stored row with the defaults.
+   */
+  async getSiteSettingsOrThrow(
+    client: SupabaseClient<Database>
+  ): Promise<SiteSettingsEntity> {
+    const { data, error } = await client
+      .from("site_settings")
+      .select("*")
+      .eq("singleton_key", "default")
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(`Failed to fetch website settings: ${error.message}`);
+    }
+
+    return data ? mapSiteSettingsRowToEntity(data) : DEFAULT_SITE_SETTINGS;
+  }
+
   async upsertSiteSettings(
     payload: Omit<SiteSettingsUpdate, "singleton_key">,
     client: SupabaseClient<Database>

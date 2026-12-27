@@ -172,6 +172,7 @@ function SelectForEnquiryForm({
                   <button
                     key={variant.id}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => handleVariantChange(variant)}
                     className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left text-xs transition-all cursor-pointer ${
                       isSelected
@@ -263,6 +264,7 @@ function SelectForEnquiryForm({
           <Textarea
             id="modal-note"
             rows={2}
+            maxLength={400}
             placeholder="e.g., Specify roll length, gauge thickness, pressure rating, or packing preference..."
             value={itemNote}
             onChange={(e) => setItemNote(e.target.value)}

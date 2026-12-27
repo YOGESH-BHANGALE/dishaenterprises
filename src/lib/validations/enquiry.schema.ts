@@ -10,30 +10,30 @@ export function isValidIndianPhone(value: string): boolean {
 
 export const enquiryItemInputSchema = z
   .object({
-    productId: z.string().min(1, "Product identifier is required"),
-    productSlug: z.string().optional(),
-    productName: z.string().min(1, "Product name is required"),
-    variantId: z.string().optional().default("default"),
-    variantLabel: z.string().optional().default("Standard"),
+    productId: z.guid("Product identifier is not valid"),
+    productSlug: z.string().max(200).optional(),
+    productName: z.string().min(1, "Product name is required").max(200),
+    variantId: z.string().max(200).optional().default("default"),
+    variantLabel: z.string().max(200).optional().default("Standard"),
     variantDetails: z
       .object({
-        variantId: z.string().optional(),
-        label: z.string().optional(),
-        size: z.string().optional(),
-        sku: z.string().optional(),
-        diameter: z.string().optional(),
-        roll_length: z.string().optional(),
-        thickness: z.string().optional(),
-        material: z.string().optional(),
-        pressure_rating: z.string().optional(),
-        colour: z.string().optional(),
+        variantId: z.string().max(200).optional(),
+        label: z.string().max(200).optional(),
+        size: z.string().max(200).optional(),
+        sku: z.string().max(200).optional(),
+        diameter: z.string().max(200).optional(),
+        roll_length: z.string().max(200).optional(),
+        thickness: z.string().max(200).optional(),
+        material: z.string().max(200).optional(),
+        pressure_rating: z.string().max(200).optional(),
+        colour: z.string().max(200).optional(),
       })
       .optional(),
     quantity: z.coerce
       .number()
       .positive("Quantity must be greater than zero")
       .max(1_000_000, "Quantity exceeds maximum allowed value"),
-    unit: z.string().trim().min(1, "Please select a unit"),
+    unit: z.string().trim().min(1, "Please select a unit").max(100),
     moq: z.number().nullable().optional(),
     itemNote: z.string().max(400, "Item note must be under 400 characters").optional(),
   })
@@ -71,6 +71,7 @@ export const enquirySubmissionSchema = z
       .string()
       .trim()
       .email("Enter a valid email address")
+      .max(254, "Email address is too long")
       .optional()
       .or(z.literal("")),
     village: z.string().trim().max(120, "Max 120 characters").optional().or(z.literal("")),
@@ -99,10 +100,11 @@ export const enquirySubmissionSchema = z
       .or(z.literal("")),
     items: z
       .array(enquiryItemInputSchema)
-      .min(1, "Please add at least one product to your requirement list"),
+      .min(1, "Please add at least one product to your requirement list")
+      .max(100, "One enquiry can hold up to 100 products. Please split larger lists."),
     // Honeypot anti-spam field — legitimate users never fill this
     website: z.string().max(0, "Spam detection triggered").optional().or(z.literal("")),
-    turnstileToken: z.string().optional(),
+    turnstileToken: z.string().max(2048).optional(),
     idempotencyKey: z.string().max(80).optional(),
   })
   .superRefine((data, ctx) => {
